@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omavnc
+GenericName=VNC Viewer
+Comment=Connect to remote desktops over VNC
+Exec=omavnc
+Icon=omavnc
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=vnc;remote;desktop;rfb;
+StartupWMClass=omavnc
