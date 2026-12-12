@@ -167,6 +167,12 @@ fn tigervnc_session() {
     wait_until(&rx, Duration::from_secs(10), |e| {
         matches!(e, Event::FrameUpdated)
     });
+    assert!(session.authenticated());
+    let stats = session.statistics();
+    assert!(stats.received > 0);
+    assert!(stats.encoding.is_some());
+    #[cfg(target_os = "linux")]
+    assert!(stats.rtt.is_some());
     let fb = session.framebuffer();
     {
         let fb = fb.lock().unwrap();

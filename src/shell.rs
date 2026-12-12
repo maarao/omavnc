@@ -14,6 +14,7 @@ use gpui_component::Root;
 use crate::{
     app::with_secrets,
     launcher::{Launcher, LauncherEvent},
+    secrets::Login,
     store::Connection,
     viewer::{self, Viewer, ViewerEvent},
 };
@@ -74,19 +75,19 @@ impl Shell {
         this.show_launcher(window, cx);
         match start {
             Some(connection) if connection.remember_password => {
-                let id = connection.id.clone();
+                let id = connection.account().to_owned();
                 let lookup = with_secrets(cx, move |s| s.get(&id));
                 cx.spawn_in(window, async move |this, cx| {
                     // Without the saved password the viewer simply asks.
                     let password = lookup.await.ok().flatten();
                     this.update_in(cx, |this, window, cx| {
-                        this.show_viewer(connection, password, window, cx)
+                        this.show_viewer(connection, Login::Stored(password), window, cx)
                     })
                     .ok();
                 })
                 .detach();
             }
-            Some(connection) => this.show_viewer(connection, None, window, cx),
+            Some(connection) => this.show_viewer(connection, Login::Stored(None), window, cx),
             None => {}
         }
         this
@@ -95,7 +96,7 @@ impl Shell {
     fn show_viewer(
         &mut self,
         connection: Connection,
-        password: Option<String>,
+        password: Login,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

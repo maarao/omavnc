@@ -223,7 +223,9 @@ impl Palette {
             lighter_background: get("lighter_background")
                 .unwrap_or(background.mix(foreground, 0.07)),
             foreground,
-            dark_foreground: get("dark_foreground").unwrap_or(foreground.mix(background, 0.45)),
+            dark_foreground: get("dark_foreground")
+                .unwrap_or(foreground.mix(background, 0.45))
+                .mix(foreground, 0.45),
             light_foreground: get("light_foreground").unwrap_or(foreground),
             bright_foreground: get("bright_foreground").unwrap_or(foreground),
             red: get("red").unwrap_or(Rgb(0xf7768e)),

@@ -9,6 +9,7 @@ use gpui::{
     px,
 };
 use gpui_component::{
+    Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     switch::Switch,
@@ -16,6 +17,7 @@ use gpui_component::{
 
 use crate::{
     app::{AppState, Connections, ConnectionsEvent, with_secrets},
+    secrets::Login,
     store::{Connection, DEFAULT_PORT},
     theme::{Look, with_alpha},
     ui,
@@ -60,7 +62,7 @@ pub fn bind_keys(cx: &mut App) {
 /// What the launcher asks of the window around it.
 pub enum LauncherEvent {
     /// Connect to this, with the remembered password if there is one.
-    Connect(Connection, Option<String>),
+    Connect(Connection, Login),
 }
 
 impl EventEmitter<LauncherEvent> for Launcher {}
@@ -84,6 +86,7 @@ struct Form {
     port: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    share_clipboard: bool,
     remember: bool,
     /// The connection had a remembered password when editing started.
     had_saved_password: bool,
@@ -119,6 +122,7 @@ impl Launcher {
                     .masked(true)
                     .placeholder("Asked for when connecting")
             }),
+            share_clipboard: false,
             remember: false,
             had_saved_password: false,
             error: None,
@@ -152,6 +156,7 @@ impl Launcher {
                 field,
                 window,
                 |this, _, event: &InputEvent, window, cx| {
+                    cx.notify();
                     if let InputEvent::PressEnter { .. } = event {
                         this.save(window, cx);
                     }
@@ -250,10 +255,10 @@ impl Launcher {
         };
         self.notice = None;
         if !connection.remember_password {
-            cx.emit(LauncherEvent::Connect(connection, None));
+            cx.emit(LauncherEvent::Connect(connection, Login::Stored(None)));
             return;
         }
-        let id = connection.id.clone();
+        let id = connection.account().to_owned();
         let lookup = with_secrets(cx, move |s| s.get(&id));
         cx.spawn(async move |this, cx| {
             let password = lookup.await;
@@ -270,7 +275,7 @@ impl Launcher {
                         None
                     }
                 };
-                cx.emit(LauncherEvent::Connect(connection, password));
+                cx.emit(LauncherEvent::Connect(connection, Login::Stored(password)));
             })
             .ok();
         })
@@ -327,9 +332,10 @@ impl Launcher {
         }
         f.remember = connection.as_ref().is_some_and(|c| c.remember_password);
         f.had_saved_password = f.remember;
+        f.share_clipboard = connection.as_ref().is_some_and(|c| c.share_clipboard);
         f.error = None;
         let placeholder = if f.had_saved_password {
-            "Saved. Type to replace it"
+            "Leave blank to use the keyring or ask at sign-in"
         } else {
             "Asked for when connecting"
         };
@@ -386,32 +392,26 @@ impl Launcher {
             Some(c) => c,
             None => Connection::new("", "", DEFAULT_PORT),
         };
-        connection.name = if name.is_empty() { host.clone() } else { name };
-        connection.host = host;
-        connection.port = port.unwrap_or(DEFAULT_PORT);
-        connection.username = (!username.is_empty()).then_some(username);
-        connection.remember_password = f.remember;
-
-        // The keyring first, off the UI thread; the file never sees the password.
-        let account = connection.id.clone();
-        let remember = f.remember;
-        let had = f.had_saved_password;
-        if remember && !password.is_empty() {
-            let task = with_secrets(cx, move |s| s.set(&account, &password));
-            cx.spawn(async move |this, cx| {
-                if let Err(e) = task.await {
-                    this.update(cx, |this, cx| {
-                        this.notice = Some(Notice {
-                            text: format!("Couldn't save the password in the keyring: {e}").into(),
-                            error: true,
-                        });
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            })
-            .detach();
-        } else if !remember && had {
+        connection.name = if name.is_empty() || name == connection.host && name == connection.name {
+            host.clone()
+        } else {
+            name
+        };
+        connection.share_clipboard = f.share_clipboard;
+        let obsolete = connection.edit_login(
+            host,
+            port.unwrap_or(DEFAULT_PORT),
+            (!username.is_empty()).then_some(username),
+            f.remember,
+        );
+        let verify = f.remember && !password.is_empty();
+        if !self
+            .connections
+            .update(cx, |c, cx| c.upsert(connection.clone(), cx))
+        {
+            return;
+        }
+        if let Some(account) = obsolete {
             with_secrets(cx, move |s| {
                 if let Err(e) = s.delete(&account) {
                     log::warn!("deleting saved password: {e}");
@@ -422,13 +422,14 @@ impl Launcher {
 
         let id = connection.id.clone();
         let name = connection.name.clone();
-        self.connections
-            .update(cx, |c, cx| c.upsert(connection, cx));
         self.selected = Some(id);
         self.mode = Mode::Browse;
         self.form
             .password
             .update(cx, |s, cx| s.set_value("", window, cx));
+        if verify {
+            cx.emit(LauncherEvent::Connect(connection, Login::Entered(password)));
+        }
         if self.notice.as_ref().is_none_or(|n| !n.error) {
             self.notice = Some(Notice {
                 text: format!("Saved {name}.").into(),
@@ -470,8 +471,10 @@ impl Launcher {
 
     fn delete_now(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.selected_index(cx).unwrap_or(0);
-        let removed = self.connections.update(cx, |c, cx| c.remove(&id, cx));
-        let account = id.clone();
+        let Some(removed) = self.connections.update(cx, |c, cx| c.remove(&id, cx)) else {
+            return;
+        };
+        let account = removed.account().to_owned();
         with_secrets(cx, move |s| {
             if let Err(e) = s.delete(&account) {
                 log::warn!("deleting saved password: {e}");
@@ -484,12 +487,10 @@ impl Launcher {
         if len > 0 {
             self.select_index(index.min(len - 1), cx);
         }
-        if let Some(c) = removed {
-            self.notice = Some(Notice {
-                text: format!("Deleted {}.", c.name).into(),
-                error: false,
-            });
-        }
+        self.notice = Some(Notice {
+            text: format!("Deleted {}.", removed.name).into(),
+            error: false,
+        });
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -547,17 +548,23 @@ impl Launcher {
                         .truncate()
                         .child(format!(
                             "{}{}",
-                            c.name,
+                            if c.name == c.host && c.port != DEFAULT_PORT {
+                                c.address()
+                            } else {
+                                c.name.clone()
+                            },
                             if editing { "  (editing)" } else { "" }
                         )),
                 )
-                .child(
-                    div()
-                        .text_color(look.c(p.dark_foreground))
-                        .text_size(look.text_scaled(0.92))
-                        .truncate()
-                        .child(c.address()),
-                )
+                .when(c.name != c.host, |d| {
+                    d.child(
+                        div()
+                            .text_color(look.c(p.dark_foreground))
+                            .text_size(look.text_scaled(0.92))
+                            .truncate()
+                            .child(c.address()),
+                    )
+                })
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if this.mode != Mode::Browse && !matches!(this.mode, Mode::ConfirmDelete(_)) {
                         return;
@@ -573,7 +580,7 @@ impl Launcher {
 
         div()
             .flex_none()
-            .w(px(290.0))
+            .w(px(246.0))
             .h_full()
             .flex()
             .flex_col()
@@ -727,7 +734,7 @@ impl Launcher {
             .border_color(with_alpha(look.c(look.palette.selection), 0.7))
             .child(
                 div()
-                    .w(px(130.0))
+                    .w(px(112.0))
                     .flex_none()
                     .text_color(look.c(look.palette.dark_foreground))
                     .child(label.to_string()),
@@ -742,44 +749,39 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = &look.palette;
-        let dim = |text: &str| {
-            div()
-                .text_color(look.c(p.dark_foreground))
-                .child(text.to_string())
-        };
-        let password = if c.remember_password {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().size(px(6.0)).rounded_full().bg(look.c(p.green)))
-                .child("Saved in the keyring")
-        } else {
-            dim("Asked for when connecting")
-        };
+        let named = c.name != c.host;
+        let title = c.name.clone();
         div()
             .flex()
             .flex_col()
-            .gap(px(30.0))
-            .max_w(px(580.0))
+            .flex_none()
+            .gap(px(26.0))
+            .w_full()
+            .max_w(px(560.0))
+            .mx_auto()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(7.0))
+                    .child(ui::eyebrow("Remote desktop", look))
                     .child(
                         div()
                             .text_size(look.text_scaled(2.0))
                             .line_height(look.text_scaled(2.5))
                             .text_color(look.c(p.bright_foreground))
                             .truncate()
-                            .child(c.name.clone()),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_color(look.c(p.dark_foreground))
-                            .child(format!("vnc://{}", c.address())),
+                            .truncate()
+                            .child(if named {
+                                c.address()
+                            } else {
+                                format!("VNC · Port {}", c.port)
+                            }),
                     ),
             )
             .child(
@@ -787,35 +789,57 @@ impl Launcher {
                     .flex()
                     .flex_col()
                     .border_t_1()
-                    .border_color(with_alpha(look.c(p.selection), 0.7))
-                    .child(Self::detail_row(
-                        "Host",
-                        div().truncate().child(c.host.clone()),
-                        look,
-                    ))
-                    .child(Self::detail_row(
-                        "Port",
-                        div().child(c.port.to_string()),
-                        look,
-                    ))
+                    .border_color(look.c(p.selection))
                     .child(Self::detail_row(
                         "Username",
-                        match &c.username {
-                            Some(u) => div().child(u.clone()),
-                            None => dim("None"),
-                        },
+                        div().truncate().child(
+                            c.username
+                                .clone()
+                                .unwrap_or_else(|| "Ask if required".into()),
+                        ),
                         look,
                     ))
-                    .child(Self::detail_row("Password", password, look)),
+                    .child(Self::detail_row(
+                        "Password",
+                        div().child(if c.remember_password {
+                            "Use keyring"
+                        } else {
+                            "Ask at sign-in"
+                        }),
+                        look,
+                    ))
+                    .child(Self::detail_row(
+                        "Clipboard",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(look.c(if c.share_clipboard { p.green } else { p.muted })),
+                            )
+                            .child(if c.share_clipboard {
+                                "Shared both ways"
+                            } else {
+                                "Off"
+                            }),
+                        look,
+                    )),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap(px(10.0))
                     .child(
                         Button::new("connect")
                             .primary()
+                            .large()
+                            .w(px(112.0))
+                            .h(px(34.0))
                             .label("Connect")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.connect(cx))),
                     )
@@ -829,6 +853,7 @@ impl Launcher {
                                 }
                             })),
                     )
+                    .child(ui::spacer())
                     .child(
                         Button::new("delete")
                             .ghost()
@@ -852,6 +877,7 @@ impl Launcher {
     fn render_editor(&self, look: &Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = &look.palette;
         let f = &self.form;
+        let verify = f.remember && !f.password.read(cx).value().is_empty();
         let title = if self.mode == Mode::Edit(None) {
             "New connection"
         } else {
@@ -860,8 +886,11 @@ impl Launcher {
         div()
             .flex()
             .flex_col()
-            .gap(px(20.0))
+            .flex_none()
+            .gap(px(16.0))
+            .w_full()
             .max_w(px(540.0))
+            .mx_auto()
             .child(
                 div()
                     .pb(px(6.0))
@@ -879,6 +908,15 @@ impl Launcher {
             )
             .child(Self::field("Name", &f.name, look))
             .child(Self::field("Username", &f.username, look))
+            .child(
+                Switch::new("share-clipboard")
+                    .checked(f.share_clipboard)
+                    .label("Share clipboard both ways")
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.form.share_clipboard = *checked;
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .flex()
@@ -899,7 +937,7 @@ impl Launcher {
                             .text_color(look.c(p.dark_foreground))
                             .text_size(look.text_scaled(0.92))
                             .child(if f.remember {
-                                "Kept in your keyring, never in the config file."
+                                "New passwords go into the keyring after a successful sign-in."
                             } else if f.had_saved_password {
                                 "The saved password will be removed from the keyring."
                             } else {
@@ -917,9 +955,14 @@ impl Launcher {
                     .flex()
                     .flex_row()
                     .gap(px(10.0))
-                    .child(Button::new("save").primary().label("Save").on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx)),
-                    ))
+                    .child(
+                        Button::new("save")
+                            .primary()
+                            .label(if verify { "Save & connect" } else { "Save" })
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("cancel")
                             .ghost()
@@ -986,7 +1029,7 @@ impl Launcher {
             )
     }
 
-    fn render_footer(&self, look: &Look) -> impl IntoElement + use<> {
+    fn render_footer(&self, look: &Look, compact: bool) -> impl IntoElement + use<> {
         let p = &look.palette;
         let has_items = self.selected.is_some();
         let hints: Vec<(&[&str], &str)> = match self.mode {
@@ -996,6 +1039,11 @@ impl Launcher {
                 (&["Tab"], "Next field"),
             ],
             Mode::ConfirmDelete(_) => vec![(&["Enter"], "Delete"), (&["Esc"], "Keep it")],
+            Mode::Browse if has_items && compact => vec![
+                (&["↑", "↓"], "Select"),
+                (&["Enter"], "Connect"),
+                (&["Ctrl+E"], "Edit"),
+            ],
             Mode::Browse if has_items => vec![
                 (&["↑", "↓"], "Select"),
                 (&["Enter"], "Connect"),
@@ -1028,7 +1076,7 @@ impl Launcher {
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::get(cx).clone();
         let p = &look.palette;
         let empty = self.list(cx).is_empty();
@@ -1090,18 +1138,24 @@ impl Render for Launcher {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .px(px(52.0))
-                            .py(px(44.0))
+                            .px(px(34.0))
+                            .py(px(34.0))
                             .gap(px(24.0))
+                            .when(self.mode == Mode::Browse && !empty, |d| {
+                                d.child(ui::spacer())
+                            })
                             .child(main)
                             .children(notice.filter(|_| {
                                 !(empty
                                     && self.mode == Mode::Browse
                                     && self.notice.as_ref().is_some_and(|n| !n.error))
-                            })),
+                            }))
+                            .when(self.mode == Mode::Browse && !empty, |d| {
+                                d.child(ui::spacer())
+                            }),
                     ),
             )
-            .child(self.render_footer(&look))
+            .child(self.render_footer(&look, f32::from(window.viewport_size().width) < 760.0))
             .when(self.show_shortcuts, |d| {
                 d.child(
                     ui::scrim(&look)

@@ -17,7 +17,7 @@ fn default_port() -> u16 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
-    /// Stable identity; also the keyring account name.
+    /// Stable profile identity. Older profiles also use it as the keyring account.
     pub id: String,
     pub name: String,
     pub host: String,
@@ -27,9 +27,48 @@ pub struct Connection {
     pub username: Option<String>,
     #[serde(default)]
     pub remember_password: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_id: Option<String>,
+    // Profiles created before the switch was added already shared text.
+    #[serde(default = "legacy_clipboard")]
+    pub share_clipboard: bool,
+}
+
+fn legacy_clipboard() -> bool {
+    true
 }
 
 impl Connection {
+    pub fn account(&self) -> &str {
+        self.credential_id.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Rotate the account independently of deletion. Even a locked keyring
+    /// or a delayed write can never supply the old secret to the new host.
+    pub fn edit_login(
+        &mut self,
+        host: String,
+        port: u16,
+        username: Option<String>,
+        remember: bool,
+    ) -> Option<String> {
+        let changed = !self.host.eq_ignore_ascii_case(&host)
+            || self.port != port
+            || self.username != username;
+        let obsolete = if self.remember_password && (changed || !remember) {
+            let old = self.account().to_owned();
+            self.credential_id = Some(new_id());
+            Some(old)
+        } else {
+            None
+        };
+        self.host = host;
+        self.port = port;
+        self.username = username;
+        self.remember_password = remember;
+        obsolete
+    }
+
     pub fn new(name: impl Into<String>, host: impl Into<String>, port: u16) -> Self {
         Self {
             id: new_id(),
@@ -38,6 +77,8 @@ impl Connection {
             port,
             username: None,
             remember_password: false,
+            credential_id: None,
+            share_clipboard: false,
         }
     }
 
@@ -310,6 +351,31 @@ mod tests {
         let store = Store::load_or_import(path, Path::new("/nonexistent")).unwrap();
         assert_eq!(store.connections[0].port, 5900);
         assert!(!store.connections[0].remember_password);
+        assert!(store.connections[0].share_clipboard);
+        assert!(!Connection::new("test", "h", 5900).share_clipboard);
+    }
+
+    #[test]
+    fn profile_edits_isolate_keyring_accounts() {
+        let mut c = Connection::new("work", "host", 5900);
+        c.remember_password = true;
+        let id = c.id.clone();
+        assert_eq!(c.edit_login("HOST".into(), 5900, None, true), None);
+        assert_eq!(c.account(), id);
+        for (host, port, user, remember) in [
+            ("new", 5900, None, true),
+            ("new", 5901, None, true),
+            ("new", 5901, Some("other".into()), true),
+            ("new", 5901, Some("other".into()), false),
+        ] {
+            let old = c.account().to_owned();
+            assert_eq!(
+                c.edit_login(host.into(), port, user, remember).as_ref(),
+                Some(&old)
+            );
+            assert_ne!(c.account(), old);
+            assert_eq!(c.id, id);
+        }
     }
 
     #[test]

@@ -67,32 +67,44 @@ impl Connections {
         self.store.get(id)
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, cx: &mut Context<Self>) -> bool {
         // Don't overwrite a file we couldn't parse with an empty list.
         if self.load_error.is_some() {
             cx.emit(ConnectionsEvent::SaveFailed(
                 "Not saving: fix or move the unreadable connections file first.".into(),
             ));
-            return;
+            return false;
         }
         if let Err(e) = self.store.save() {
             log::error!("saving connections: {e}");
             cx.emit(ConnectionsEvent::SaveFailed(format!(
                 "Couldn't save your connections: {e}"
             )));
+            return false;
         }
         cx.notify();
+        true
     }
 
-    pub fn upsert(&mut self, connection: Connection, cx: &mut Context<Self>) {
+    // Only allow keyring changes once the profile change is durable.
+    pub fn upsert(&mut self, connection: Connection, cx: &mut Context<Self>) -> bool {
+        let before = self.store.connections.clone();
         self.store.upsert(connection);
-        self.save(cx);
+        if !self.save(cx) {
+            self.store.connections = before;
+            return false;
+        }
+        true
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Connection> {
-        let removed = self.store.remove(id);
-        self.save(cx);
-        removed
+        let before = self.store.connections.clone();
+        let removed = self.store.remove(id)?;
+        if !self.save(cx) {
+            self.store.connections = before;
+            return None;
+        }
+        Some(removed)
     }
 }
 

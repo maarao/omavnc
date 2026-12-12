@@ -17,6 +17,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+mod clipboard;
 mod decode;
 mod handshake;
 mod proto;
@@ -32,6 +33,8 @@ pub struct Config {
     pub password: Option<String>,
     /// Ask the server to leave other viewers connected.
     pub shared: bool,
+    /// Ignore incoming clipboard updates and never send clipboard data.
+    pub disable_clipboard: bool,
 }
 
 /// What the server asked for that the config didn't have.
@@ -141,6 +144,13 @@ pub mod buttons {
     pub const WHEEL_RIGHT: u8 = 1 << 6;
 }
 
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Statistics {
+    pub rtt: Option<std::time::Duration>,
+    pub received: u64,
+    pub encoding: Option<&'static str>,
+}
+
 /// A handle to a running session. Cheap to clone; every method is
 /// non-blocking and safe to call from the GUI thread. Calls after the session
 /// has ended are ignored.
@@ -168,7 +178,7 @@ impl Session {
 
     /// Send the local clipboard to the server.
     pub fn clipboard(&self, text: &str) {
-        self.shared.send(proto::client_cut_text(text));
+        self.shared.clipboard(text);
     }
 
     /// Ask the server to resize the remote desktop (ExtendedDesktopSize /
@@ -181,6 +191,16 @@ impl Session {
     /// the first framebuffer update.
     pub fn can_resize(&self) -> bool {
         self.shared.can_resize.load(Ordering::SeqCst)
+    }
+
+    /// Whether the completed handshake actually checked credentials.
+    pub fn authenticated(&self) -> bool {
+        self.shared.authenticated.load(Ordering::Acquire)
+    }
+
+    /// Current Linux TCP round-trip estimate, incoming bytes and latest encoding.
+    pub fn statistics(&self) -> Statistics {
+        self.shared.statistics()
     }
 
     /// End the session. The receiver then gets `Disconnected(None)`.

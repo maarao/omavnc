@@ -131,7 +131,7 @@ pub(crate) const ENC_LAST_RECT: i32 = -224;
 const ENC_COMPRESS_LEVEL_6: i32 = -256 + 6;
 const ENC_QUALITY_LEVEL_8: i32 = -32 + 8;
 
-pub(crate) const ENCODINGS: [i32; 10] = [
+pub(crate) const ENCODINGS: [i32; 11] = [
     ENC_TIGHT,
     ENC_ZRLE,
     ENC_COPYRECT,
@@ -142,6 +142,7 @@ pub(crate) const ENCODINGS: [i32; 10] = [
     ENC_LAST_RECT,
     ENC_COMPRESS_LEVEL_6,
     ENC_QUALITY_LEVEL_8,
+    0xc0a1e5ceu32 as i32, // Extended Clipboard
 ];
 
 /// SetPixelFormat: 32 bpp, depth 24, little-endian true colour, R<<16 G<<8 B.

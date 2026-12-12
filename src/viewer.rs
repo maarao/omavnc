@@ -12,7 +12,11 @@
 //! system cursor hidden. So exactly one pointer shows: if hiding doesn't work,
 //! the system cursor simply stays.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Corners, CursorHideMode,
@@ -35,6 +39,7 @@ use crate::{
     geometry::{self, Placement, Rect, Wheel},
     keymap::{self, KeyTracker, Mods},
     remote::{self, Remote},
+    secrets::Login,
     store::Connection,
     theme::{Look, with_alpha},
     ui,
@@ -84,7 +89,7 @@ impl Registry {
 /// Makes a viewer for `connection` in `window`, and starts connecting.
 pub fn create(
     connection: Connection,
-    password: Option<String>,
+    password: Login,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Viewer> {
@@ -155,6 +160,13 @@ pub struct Viewer {
     remote: Option<Remote>,
     _pump: Option<Task<()>>,
     closing_by_user: bool,
+    pending_login: bool,
+    established: bool,
+    attempts: usize,
+    retry_task: Option<Task<()>>,
+    retry_in: Option<u64>,
+    stats_task: Option<Task<()>>,
+    stats_text: Option<String>,
 
     frame: Option<Arc<RenderImage>>,
     frame_generation: u64,
@@ -197,10 +209,14 @@ pub struct Viewer {
 impl Viewer {
     fn new(
         connection: Connection,
-        password: Option<String>,
+        login: Login,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (password, pending_login) = match login {
+            Login::Stored(password) => (password, false),
+            Login::Entered(password) => (Some(password), true),
+        };
         let focus = cx.focus_handle();
         let prompt = Prompt {
             kind: CredentialKind::Password,
@@ -219,6 +235,10 @@ impl Viewer {
                     this.sync_clipboard_soon(cx);
                 } else {
                     this.release_input();
+                    this.clipboard_task = None;
+                    // A new local selection on return takes precedence over
+                    // retrying an old remote write.
+                    this.unconfirmed_clipboard = None;
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| this.schedule_resize(window, cx)),
@@ -249,6 +269,13 @@ impl Viewer {
             remote: None,
             _pump: None,
             closing_by_user: false,
+            pending_login,
+            established: false,
+            attempts: 0,
+            retry_task: None,
+            retry_in: None,
+            stats_task: None,
+            stats_text: None,
             frame: None,
             frame_generation: 0,
             frame_dirty: false,
@@ -286,7 +313,14 @@ impl Viewer {
         if let Some(old) = self.remote.take() {
             old.close();
         }
+        self.retry_task = None;
+        self.retry_in = None;
+        self.last_sent = None;
+        self.last_clipboard = None;
+        self.unconfirmed_clipboard = None;
+        self.wheel.reset();
         let config = rfb::Config {
+            disable_clipboard: !self.connection.share_clipboard,
             host: self.connection.host.clone(),
             port: self.connection.port,
             username: self.username.clone().filter(|u| !u.is_empty()),
@@ -329,11 +363,23 @@ impl Viewer {
             } => {
                 log::info!("connected to {name:?}, {width}x{height}");
                 self.state = State::Running;
+                self.established = true;
+                self.attempts = 0;
+                if std::mem::take(&mut self.pending_login)
+                    && self.remote.as_ref().is_some_and(Remote::authenticated)
+                {
+                    self.commit_login(cx);
+                }
+                if self.stats_text.is_some() {
+                    self.start_stats(cx);
+                }
                 self.fb_size = (width, height);
                 self.frame_dirty = true;
                 window.focus(&self.focus, cx);
                 self.pressed_since_connect = false;
-                self.sync_clipboard_soon(cx);
+                if window.is_window_active() {
+                    self.sync_clipboard_soon(cx);
+                }
                 if self.resize_remote {
                     self.schedule_resize(window, cx);
                 }
@@ -344,6 +390,7 @@ impl Viewer {
             }
             Event::FrameUpdated => self.frame_dirty = true,
             Event::CursorChanged(c) => self.set_cursor(c, window),
+            Event::Clipboard(_) if !self.connection.share_clipboard => {}
             Event::Clipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 if !self.pressed_since_connect {
@@ -364,13 +411,23 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.remote = None;
+        self.stats_task = None;
+        self.clipboard_task = None;
+        self.resize_task = None;
         self.drop_images(window);
+        if self.closing_by_user {
+            cx.emit(ViewerEvent::Close);
+            return;
+        }
+        if let Some(delay) = retry_delay(self.established, self.attempts, error.as_ref()) {
+            self.attempts += 1;
+            self.schedule_retry(delay, window, cx);
+            return;
+        }
+        self.established = false;
+        self.attempts = 0;
         let address = self.connection.address();
         let (title, reason, error_shown): (&str, Option<String>, bool) = match error {
-            None if self.closing_by_user => {
-                cx.emit(ViewerEvent::Close);
-                return;
-            }
             None => (
                 "Disconnected",
                 Some("The session was closed.".into()),
@@ -431,7 +488,9 @@ impl Viewer {
     ) {
         self.prompt.kind = kind;
         self.prompt.error = error.map(Into::into);
-        self.prompt.remember = self.connection.remember_password;
+        if !self.pending_login {
+            self.prompt.remember = self.connection.remember_password;
+        }
         let username = self.username.clone().unwrap_or_default();
         self.prompt
             .username
@@ -464,41 +523,135 @@ impl Viewer {
         if self.prompt.kind == CredentialKind::UsernameAndPassword {
             self.username = Some(username.clone());
         }
-        self.password = Some(password.clone());
-
-        // Remember (or forget) as asked: the keyring for the password, the
-        // connections file for the username and the flag.
-        let mut updated = self.connection.clone();
-        updated.remember_password = self.prompt.remember;
-        if self.prompt.kind == CredentialKind::UsernameAndPassword {
-            updated.username = Some(username);
-        }
-        let account = updated.id.clone();
-        let (remember, had) = (self.prompt.remember, self.connection.remember_password);
-        if remember {
-            with_secrets(cx, move |s| {
-                if let Err(e) = s.set(&account, &password) {
-                    log::warn!("saving password: {e}");
-                }
-            })
-            .detach();
-        } else if had {
-            with_secrets(cx, move |s| {
-                if let Err(e) = s.delete(&account) {
-                    log::warn!("deleting saved password: {e}");
-                }
-            })
-            .detach();
-        }
-        if updated != self.connection {
-            self.connection = updated.clone();
-            let connections = AppState::get(cx).connections.clone();
-            // Only connections the user saved (not the demo) go to the file.
-            if connections.read(cx).get(&updated.id).is_some() {
-                connections.update(cx, |c, cx| c.upsert(updated, cx));
-            }
-        }
+        self.password = Some(password);
+        self.pending_login = true;
+        self.prompt
+            .password
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.connect(window, cx);
+    }
+
+    // Called only after the server has verified this specific login. Failed
+    // attempts, cancellations and unauthenticated sessions leave it alone.
+    fn commit_login(&mut self, cx: &mut Context<Self>) {
+        let connections = AppState::get(cx).connections.clone();
+        if connections.read(cx).get(&self.connection.id) != Some(&self.connection) {
+            return;
+        }
+        let mut updated = self.connection.clone();
+        let obsolete = updated.edit_login(
+            updated.host.clone(),
+            updated.port,
+            self.username.clone(),
+            self.prompt.remember,
+        );
+        if updated != self.connection {
+            if !connections.update(cx, |c, cx| c.upsert(updated.clone(), cx)) {
+                return;
+            }
+            self.connection = updated;
+        }
+        let account = self.connection.account().to_owned();
+        let password = self.password.clone().filter(|_| self.prompt.remember);
+        let task = with_secrets(cx, move |s| {
+            if let Some(password) = password {
+                s.set(&account, &password)?;
+            }
+            if let Some(old) = obsolete {
+                s.delete(&old)?;
+            }
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = task.await {
+                connections.update(cx, |_, cx| {
+                    cx.emit(crate::app::ConnectionsEvent::SaveFailed(format!(
+                        "Could not update the keyring: {err}"
+                    )))
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn schedule_retry(&mut self, delay: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Ended {
+            title: "Connection lost".into(),
+            reason: None,
+            error: false,
+        };
+        self.retry_in = Some(delay);
+        window.focus(&self.focus, cx);
+        self.retry_task = Some(cx.spawn_in(window, async move |this, cx| {
+            for left in (0..delay).rev() {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if left == 0 {
+                            this.connect(window, cx);
+                        } else {
+                            this.retry_in = Some(left);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn toggle_stats(&mut self, cx: &mut Context<Self>) {
+        if self.stats_text.take().is_some() {
+            self.stats_task = None;
+        } else {
+            self.start_stats(cx);
+        }
+        self.toolbar = Toolbar::Hidden;
+        cx.notify();
+    }
+
+    fn start_stats(&mut self, cx: &mut Context<Self>) {
+        let Some(remote) = &self.remote else { return };
+        let mut last = (
+            Instant::now(),
+            self.frames_drawn,
+            remote.statistics().received,
+        );
+        self.stats_text = Some("Measuring connection…".into());
+        self.stats_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update(cx, |this, cx| {
+                        let Some(remote) = &this.remote else { return };
+                        let stats = remote.statistics();
+                        let elapsed = last.0.elapsed().as_secs_f64().max(0.001);
+                        let fps = (this.frames_drawn - last.1) as f64 / elapsed;
+                        let bytes = stats.received.saturating_sub(last.2) as f64 / elapsed;
+                        let rtt = stats.rtt.map_or_else(
+                            || "—".into(),
+                            |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0),
+                        );
+                        let rate = if bytes < 1048576.0 {
+                            format!("{:.1} KiB/s", bytes / 1024.0)
+                        } else {
+                            format!("{:.1} MiB/s", bytes / 1048576.0)
+                        };
+                        this.stats_text = Some(format!(
+                            "RTT {rtt}   ·   {fps:.0} FPS   ·   ↓ {rate}   ·   {}",
+                            stats.encoding.unwrap_or("—")
+                        ));
+                        last = (Instant::now(), this.frames_drawn, stats.received);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,6 +791,7 @@ impl Viewer {
         if self.toolbar == Toolbar::Pinned {
             match k.key.as_str() {
                 "escape" => self.toolbar = Toolbar::Hidden,
+                "i" => self.toggle_stats(cx),
                 "d" => self.disconnect(cx),
                 "f" | "f11" => window.toggle_fullscreen(),
                 "s" => self.toggle_scale(cx),
@@ -890,6 +1044,9 @@ impl Viewer {
     /// menu, a middle click) uses it. GPUI caches the read per selection,
     /// so this only reads a pipe when the clipboard has actually changed.
     fn before_remote_press(&mut self, cx: &mut Context<Self>) {
+        if !self.connection.share_clipboard {
+            return;
+        }
         self.pressed_since_connect = true;
         if let Some(text) = self.unconfirmed_clipboard.take() {
             // Reading now would still see the old selection (the compositor
@@ -903,6 +1060,9 @@ impl Viewer {
     /// Syncs the local clipboard after the compositor has had a moment to
     /// tell us what's on it.
     fn sync_clipboard_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.connection.share_clipboard || !self.running() {
+            return;
+        }
         self.clipboard_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
@@ -913,7 +1073,10 @@ impl Viewer {
     }
 
     fn sync_clipboard_to_remote(&mut self, cx: &mut Context<Self>) {
-        if !self.running() {
+        if !self.connection.share_clipboard
+            || !self.running()
+            || self.unconfirmed_clipboard.is_some()
+        {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
@@ -1214,7 +1377,8 @@ impl Viewer {
             ));
         let (w, h) = self.fb_size;
         // Narrow windows drop the extras so the controls always fit.
-        let roomy = self.viewport_width >= 980.0;
+        let roomy = self.viewport_width >= 1080.0;
+        let compact = self.viewport_width < 850.0;
         div()
             .id("toolbar")
             .absolute()
@@ -1226,23 +1390,28 @@ impl Viewer {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(if compact { 5.0 } else { 10.0 }))
             .bg(with_alpha(look.c(p.dark_background), 0.96))
             .border_b_1()
             .border_color(look.c(p.selection))
             .text_color(look.c(p.foreground))
-            .child(
-                div()
-                    .size(px(7.0))
-                    .bg(look.c(p.accent))
-                    .rounded(look.radius_sm()),
-            )
-            .child(
-                div()
-                    .text_color(look.c(p.bright_foreground))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.connection.name.clone()),
-            )
+            .when(self.viewport_width >= 730.0, |d| {
+                d.child(
+                    div()
+                        .size(px(7.0))
+                        .flex_none()
+                        .bg(look.c(p.accent))
+                        .rounded(look.radius_sm()),
+                )
+                .child(
+                    div()
+                        .text_color(look.c(p.bright_foreground))
+                        .font_weight(FontWeight::MEDIUM)
+                        .min_w_0()
+                        .truncate()
+                        .child(self.connection.name.clone()),
+                )
+            })
             .when(roomy, |d| {
                 d.child(
                     div()
@@ -1264,7 +1433,15 @@ impl Viewer {
                     "R",
                 ))
             })
-            .child(divider())
+            .when(!compact, |d| d.child(divider()))
+            .child(item(
+                Button::new("tb-stats")
+                    .ghost()
+                    .label("Stats")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_stats(cx)))
+                    .into_any_element(),
+                "I",
+            ))
             .child(item(
                 Button::new("tb-cad")
                     .ghost()
@@ -1288,7 +1465,7 @@ impl Viewer {
                     .into_any_element(),
                 "F",
             ))
-            .child(divider())
+            .when(!compact, |d| d.child(divider()))
             .child(item(
                 Button::new("tb-disconnect")
                     .danger()
@@ -1428,6 +1605,13 @@ impl Viewer {
                         .text_color(look.c(p.dark_foreground))
                         .child(format!("{name} · {address}")),
                 )
+                .when_some(self.retry_in, |d, secs| {
+                    d.child(div().text_color(look.c(p.accent)).child(format!(
+                        "Reconnecting in {secs}s · Attempt {} of {}",
+                        self.attempts,
+                        RETRY_DELAYS.len()
+                    )))
+                })
                 .when_some(reason.clone(), |d, r| {
                     d.child(if *error {
                         ui::error_text(r, look)
@@ -1493,6 +1677,23 @@ impl Render for Viewer {
             .text_size(look.text())
             .child(self.render_surface(cx))
             .children(toolbar)
+            .when_some(
+                self.stats_text.as_ref().filter(|_| self.running()),
+                |d, stats| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(14.0))
+                            .right(px(14.0))
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(look.radius_sm())
+                            .bg(with_alpha(look.c(p.dark_background), 0.94))
+                            .text_color(look.c(p.bright_foreground))
+                            .child(stats.clone()),
+                    )
+                },
+            )
             .when_some(status, |d, s| {
                 d.child(
                     div()
@@ -1505,5 +1706,39 @@ impl Render for Viewer {
                 )
             })
             .child(pointer)
+    }
+}
+
+const RETRY_DELAYS: &[u64] = &[1, 2, 4, 8, 15, 30, 30, 30];
+
+fn retry_delay(established: bool, attempts: usize, error: Option<&Error>) -> Option<u64> {
+    if established && matches!(error, Some(Error::Io(_) | Error::Connect(_))) {
+        RETRY_DELAYS.get(attempts).copied()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_only_transport_errors_after_success_and_stops() {
+        let lost = Error::Io(std::io::ErrorKind::UnexpectedEof.into());
+        let refused = Error::Connect(std::io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(retry_delay(false, 0, Some(&refused)), None);
+        assert_eq!(retry_delay(true, 0, Some(&lost)), Some(1));
+        assert_eq!(retry_delay(true, 1, Some(&refused)), Some(2));
+        assert_eq!(retry_delay(true, RETRY_DELAYS.len(), Some(&lost)), None);
+        assert_eq!(retry_delay(true, 0, None), None);
+        assert_eq!(
+            retry_delay(true, 0, Some(&Error::AuthFailed(String::new()))),
+            None
+        );
+        assert_eq!(
+            retry_delay(true, 0, Some(&Error::Protocol(String::new()))),
+            None
+        );
     }
 }

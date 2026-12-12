@@ -64,6 +64,20 @@ pub fn connect(config: Config, demo: Option<DemoAuth>) -> (Remote, async_channel
 }
 
 impl Remote {
+    pub fn authenticated(&self) -> bool {
+        matches!(self, Self::Rfb(session, _) if session.authenticated())
+    }
+
+    pub fn statistics(&self) -> rfb::Statistics {
+        match self {
+            Self::Rfb(session, _) => session.statistics(),
+            _ => rfb::Statistics {
+                encoding: Some("Demo"),
+                ..Default::default()
+            },
+        }
+    }
+
     pub fn framebuffer(&self) -> Option<Arc<Mutex<Framebuffer>>> {
         match self {
             Remote::Rfb(s, dead) => guard(dead, || s.framebuffer()),

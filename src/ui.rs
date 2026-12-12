@@ -120,6 +120,7 @@ pub const SHORTCUTS: &[ShortcutGroup] = &[
         title: "Remote screen",
         rows: &[
             (&["F8"], "Toolbar: disconnect, full screen, scaling"),
+            (&["F8", "I"], "Toggle connection statistics"),
             (&["F11"], "Full screen, while the toolbar is open"),
             (&["Esc"], "Close the toolbar"),
         ],

@@ -20,6 +20,7 @@ pub(crate) const SEC_APPLE_DH: u8 = 30;
 const MAX_DH_KEY_LEN: usize = 1024;
 
 pub(crate) struct ServerInit {
+    pub authenticated: bool,
     pub width: u16,
     pub height: u16,
     pub name: String,
@@ -58,6 +59,7 @@ pub(crate) fn handshake<R: Read, W: Write>(
     let name_len = r.read_u32().ctx()? as usize;
     let name = String::from_utf8_lossy(&r.read_vec(name_len).ctx()?).into_owned();
     Ok(ServerInit {
+        authenticated: sec != SEC_NONE,
         width,
         height,
         name,

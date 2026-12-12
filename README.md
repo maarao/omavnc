@@ -2,9 +2,12 @@
 
 A VNC viewer for Linux that remembers your logins, never loses the pointer, and follows your Omarchy theme. Built in Rust with [GPUI](https://gpui.rs).
 
-![The viewer with its toolbar open](docs/viewer.png)
+![Saved connections in the launcher](docs/launcher.png)
 
 - **Saved connections.** Host, port and username live in `~/.config/omavnc/connections.toml`; passwords go in your keyring (Secret Service), never in the file.
+- **Clipboard sharing.** Enable two-way text sync per connection. Omavnc negotiates UTF-8 with servers that support Extended Clipboard.
+- **Automatic reconnect.** If an established session loses its network connection, Omavnc retries up to eight times. Press Enter to retry immediately or Esc to return to the launcher.
+- **Connection stats.** Press F8, then I to toggle the overlay. It shows TCP round-trip time, screen updates drawn per second, incoming bandwidth and the most recent rectangle encoding. A still desktop can show zero FPS.
 - **A pointer that stays put.** The remote cursor is drawn locally at your pointer, with no lag, and the system pointer comes back whenever there's no remote one to draw.
 - **Fits your desktop.** Colors follow the Omarchy theme live, light or dark; corners follow Hyprland's rounding.
 - **Fast on real networks.** Tight (with JPEG) and ZRLE encodings, CopyRect, and resizing the remote desktop to the window.
@@ -23,11 +26,14 @@ A VNC viewer for Linux that remembers your logins, never loses the pointer, and 
 | F1 | Show shortcuts |
 | Ctrl+Q | Quit |
 
+![The viewer with its toolbar open](docs/viewer.png)
+
 | Viewer | |
 |---|---|
 | F8 | Toolbar (or move the pointer to the top edge) |
 | Esc | Close the toolbar |
 | *With the toolbar open:* | |
+| I | Toggle connection stats |
 | S | Fit / 1:1 |
 | R | Resize remote to window |
 | C | Send Ctrl+Alt+Del |
@@ -47,7 +53,13 @@ install -Dm644 share/omavnc.svg ~/.local/share/icons/hicolor/scalable/apps/omavn
 
 `omavnc host:1` or `omavnc host::5901` connects straight away, as TigerVNC's viewer does, using a saved connection's remembered password when the host and port match one. `omavnc --demo` opens a viewer on a built-in animated desktop, no server needed.
 
-The clipboard syncs both ways. The classic VNC clipboard carries Latin-1 only, so characters outside it (arrows, emoji, CJK) arrive as `?`.
+## Saved logins and clipboard
+
+Select a profile and press **Ctrl+E** to edit it. Entering a new password changes Save to **Save & connect**. The password goes into the keyring only after the server accepts it. A failed login keeps the previous password for that login. Editing the host, port or username separates the new login from the old keyring entry.
+
+**Share clipboard both ways** is off for new connections, including unsaved command-line addresses. Profiles from earlier versions keep sharing enabled. When enabled, Omavnc syncs the current text on connection and when returning to the viewer. Only enable this for servers you trust. Servers without Extended Clipboard support use Latin-1, which replaces unsupported characters with `?`.
+
+Use a trusted network or encrypted tunnel such as a VPN. The supported VNC authentication methods do not encrypt the desktop session.
 
 ## Layout
 

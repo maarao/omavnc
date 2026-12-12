@@ -6,6 +6,8 @@ license = "MIT"
 description = "A VNC (RFB protocol) client library"
 
 [dependencies]
+libc = "0.2"
+socket2 = { version = "0.6", features = ["all"] }
 aes = "0.9.4"
 async-channel = "2"
 des = "0.9.0"

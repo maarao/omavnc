@@ -83,7 +83,22 @@ impl Peer {
             .chunks(4)
             .map(|c| i32::from_be_bytes(c.try_into().unwrap()))
             .collect();
-        assert_eq!(encs, vec![7, 16, 1, 0, -239, -223, -308, -224, -250, -24]);
+        assert_eq!(
+            encs,
+            vec![
+                7,
+                16,
+                1,
+                0,
+                -239,
+                -223,
+                -308,
+                -224,
+                -250,
+                -24,
+                0xc0a1e5ceu32 as i32
+            ]
+        );
         self.expect_request(false, w, h);
     }
 
@@ -171,6 +186,7 @@ fn config(port: u16, user: Option<&str>, pass: Option<&str>) -> Config {
         username: user.map(Into::into),
         password: pass.map(Into::into),
         shared: true,
+        ..Default::default()
     }
 }
 
@@ -248,6 +264,7 @@ fn vnc_auth_success_and_failure() {
         let (session, rx) = rfb::connect(config(port, None, Some(pass)));
         if ok {
             expect_connected(&rx, 8, 8);
+            assert!(session.authenticated());
             session.close();
             assert!(disconnect_error(&rx).is_none());
         } else {
@@ -585,4 +602,81 @@ fn close_while_connecting() {
     std::thread::sleep(Duration::from_millis(100));
     session.close();
     assert!(disconnect_error(&rx).is_none());
+}
+
+fn clipboard_peer(p: &mut Peer) {
+    assert_eq!(p.greet_38(&[1]), 1);
+    p.u32_out(0);
+    p.server_init(1, 1, "clipboard", true);
+    p.client_setup(1, 1);
+    // Caps, zero unsolicited bytes, all plain text actions.
+    p.write(&[3, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0]);
+}
+
+#[test]
+fn extended_clipboard_in_both_directions() {
+    use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+    let (port, server) = serve(|p| {
+        clipboard_peer(p);
+        assert_eq!(
+            p.read(16),
+            [6, 0, 0, 0, 255, 255, 255, 248, 31, 0, 0, 1, 0, 0, 0, 0]
+        );
+        p.write(&[2]); // tell the test client that negotiation is complete
+        assert_eq!(p.read(12), [6, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1]);
+        p.write(&[3, 0, 0, 0, 255, 255, 255, 252, 2, 0, 0, 1]);
+        assert_eq!(p.read(4), [6, 0, 0, 0]);
+        let size = i32::from_be_bytes(p.read(4).try_into().unwrap());
+        assert!(size < -4);
+        assert_eq!(p.read(4), [16, 0, 0, 1]);
+        let mut raw = Vec::new();
+        ZlibDecoder::new(p.read((-size - 4) as usize).as_slice())
+            .read_to_end(&mut raw)
+            .unwrap();
+        let expected = "→\r\n🐧\0".as_bytes();
+        assert_eq!(&raw[..4], &(expected.len() as u32).to_be_bytes());
+        assert_eq!(&raw[4..], expected);
+
+        p.write(&[3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1]);
+        assert_eq!(p.read(12), [6, 0, 0, 0, 255, 255, 255, 252, 2, 0, 0, 1]);
+        let text = "東京\r\n🎉\0".as_bytes();
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(&(text.len() as u32).to_be_bytes()).unwrap();
+        z.write_all(text).unwrap();
+        let payload = z.finish().unwrap();
+        p.write(&[3, 0, 0, 0]);
+        p.write(&(-(payload.len() as i32 + 4)).to_be_bytes());
+        p.write(&[16, 0, 0, 1]);
+        p.write(&payload);
+        p.expect_eof();
+    });
+    let (session, rx) = rfb::connect(config(port, None, None));
+    expect_connected(&rx, 1, 1);
+    assert!(!session.authenticated());
+    assert!(matches!(next(&rx), Event::Bell));
+    session.clipboard("→\n🐧");
+    assert!(matches!(next(&rx), Event::Clipboard(s) if s == "東京\n🎉"));
+    session.close();
+    server.join().unwrap();
+}
+
+#[test]
+fn disabled_clipboard_ignores_classic_and_extended_messages() {
+    let (port, server) = serve(|p| {
+        clipboard_peer(p);
+        p.write(&[3, 0, 0, 0]);
+        p.string_out(b"remote");
+        p.write(&[3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1]);
+        p.write(&[2]);
+        // No caps, request or local clipboard data should precede the key.
+        assert_eq!(p.read(8), [4, 1, 0, 0, 0, 0, 0, 97]);
+    });
+    let mut cfg = config(port, None, None);
+    cfg.disable_clipboard = true;
+    let (session, rx) = rfb::connect(cfg);
+    expect_connected(&rx, 1, 1);
+    assert!(matches!(next(&rx), Event::Bell));
+    session.clipboard("private");
+    session.key(97, true);
+    server.join().unwrap();
 }

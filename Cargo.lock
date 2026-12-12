@@ -5493,8 +5493,10 @@ dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "jpeg-encoder",
+ "libc",
  "md-5 0.11.0",
  "num-bigint 0.5.1",
+ "socket2",
  "zune-jpeg",
 ]
 

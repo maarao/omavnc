@@ -1,8 +1,15 @@
 //! Passwords, kept in the Secret Service keyring (gnome-keyring here) under
-//! service `omavnc`, account = the connection's stable id. Behind a trait so
+//! service `omavnc`, with a separate account per saved login. Behind a trait so
 //! tests and the demo use an in-memory fake and never touch the real keyring.
 
 use std::{collections::HashMap, sync::Mutex};
+
+/// Only a freshly submitted password needs committing after authentication.
+#[derive(Clone)]
+pub enum Login {
+    Stored(Option<String>),
+    Entered(String),
+}
 
 pub const SERVICE: &str = "omavnc";
 
