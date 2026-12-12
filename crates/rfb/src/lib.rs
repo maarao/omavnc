@@ -64,13 +64,17 @@ impl std::fmt::Display for Error {
         match self {
             Error::Connect(e) => write!(f, "couldn't connect: {e}"),
             Error::Io(e) => write!(f, "connection lost: {e}"),
-            Error::CredentialsRequired(CredentialKind::Password) => write!(f, "the server needs a password"),
+            Error::CredentialsRequired(CredentialKind::Password) => {
+                write!(f, "the server needs a password")
+            }
             Error::CredentialsRequired(CredentialKind::UsernameAndPassword) => {
                 write!(f, "the server needs a username and password")
             }
             Error::AuthFailed(reason) if reason.is_empty() => write!(f, "authentication failed"),
             Error::AuthFailed(reason) => write!(f, "authentication failed: {reason}"),
-            Error::UnsupportedSecurity(types) => write!(f, "no supported security type (server offers {types:?})"),
+            Error::UnsupportedSecurity(types) => {
+                write!(f, "no supported security type (server offers {types:?})")
+            }
             Error::Protocol(msg) => write!(f, "protocol error: {msg}"),
         }
     }
@@ -105,9 +109,16 @@ pub struct Cursor {
 #[derive(Debug)]
 pub enum Event {
     /// The handshake finished; the framebuffer has been sized.
-    Connected { name: String, width: u32, height: u32 },
+    Connected {
+        name: String,
+        width: u32,
+        height: u32,
+    },
     /// The server changed the desktop size (DesktopSize / ExtendedDesktopSize).
-    Resized { width: u32, height: u32 },
+    Resized {
+        width: u32,
+        height: u32,
+    },
     /// The framebuffer has new content.
     FrameUpdated,
     /// The server sent a new cursor shape.
@@ -220,5 +231,9 @@ pub mod keysym {
 /// else to `0x0100_0000 + codepoint`.
 pub fn char_keysym(c: char) -> u32 {
     let cp = c as u32;
-    if (0x20..=0x7e).contains(&cp) || (0xa0..=0xff).contains(&cp) { cp } else { 0x0100_0000 + cp }
+    if (0x20..=0x7e).contains(&cp) || (0xa0..=0xff).contains(&cp) {
+        cp
+    } else {
+        0x0100_0000 + cp
+    }
 }

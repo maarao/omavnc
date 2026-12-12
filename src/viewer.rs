@@ -15,17 +15,15 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Corners,
-    CursorHideMode, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, Global,
+    App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Corners, CursorHideMode,
+    DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, PlatformInput, Point, Render, RenderImage, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowId, WindowOptions, actions, canvas,
-    div, point, prelude::FluentBuilder, px, size,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
+    Window, WindowId, actions, canvas, div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
-    Root,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     switch::Switch,
@@ -83,42 +81,28 @@ impl Registry {
     }
 }
 
-/// Opens a viewer for `connection`, or focuses the one already open.
-pub fn open(connection: Connection, password: Option<String>, cx: &mut App) {
-    if let Some(handle) = AppState::get(cx).viewers.get(&connection.id).copied()
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        return;
-    }
-    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
-    let options = WindowOptions {
-        app_id: Some("omavnc".into()),
-        titlebar: Some(TitlebarOptions {
-            title: Some(connection.name.clone().into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(480.0), px(320.0))),
-        ..Default::default()
-    };
-    let id = connection.id.clone();
-    let result = cx.open_window(options, move |window, cx| {
-        let viewer = cx.new(|cx| Viewer::new(connection, password, window, cx));
-        cx.default_global::<Registry>()
-            .0
-            .insert(window.window_handle().window_id(), viewer.downgrade());
-        cx.new(|cx| Root::new(viewer, window, cx))
-    });
-    match result {
-        Ok(handle) => {
-            let handle: AnyWindowHandle = handle.into();
-            cx.global_mut::<AppState>().viewers.insert(id, handle);
-        }
-        Err(e) => log::error!("can't open a viewer window: {e}"),
-    }
+/// Makes a viewer for `connection` in `window`, and starts connecting.
+pub fn create(
+    connection: Connection,
+    password: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Viewer> {
+    window.set_window_title(&connection.name);
+    let viewer = cx.new(|cx| Viewer::new(connection, password, window, cx));
+    cx.default_global::<Registry>()
+        .0
+        .insert(window.window_handle().window_id(), viewer.downgrade());
+    viewer
 }
+
+/// What the viewer asks of the window around it.
+pub enum ViewerEvent {
+    /// Done with this connection: back to the launcher.
+    Close,
+}
+
+impl EventEmitter<ViewerEvent> for Viewer {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scale {
@@ -231,12 +215,10 @@ impl Viewer {
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| this.schedule_resize(window, cx)),
-            cx.on_release(|this, cx| {
+            cx.on_release(|this, _| {
                 if let Some(remote) = this.remote.take() {
                     remote.close();
                 }
-                let id = this.connection.id.clone();
-                cx.global_mut::<AppState>().viewers.remove(&id);
             }),
         ];
         for field in [&prompt.username, &prompt.password] {
@@ -370,7 +352,10 @@ impl Viewer {
         self.drop_images(window);
         let address = self.connection.address();
         let (title, reason, error_shown): (&str, Option<String>, bool) = match error {
-            None if self.closing_by_user => ("Disconnected", None, false),
+            None if self.closing_by_user => {
+                cx.emit(ViewerEvent::Close);
+                return;
+            }
             None => (
                 "Disconnected",
                 Some("The session was closed.".into()),
@@ -509,14 +494,14 @@ impl Viewer {
         }
     }
 
-    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         match self.state {
             State::Running if self.toolbar != Toolbar::Hidden => {
                 self.toolbar = Toolbar::Hidden;
                 cx.notify();
             }
             State::Running => {}
-            _ => window.remove_window(),
+            _ => cx.emit(ViewerEvent::Close),
         }
     }
 
@@ -1371,8 +1356,8 @@ impl Viewer {
                                 Button::new("prompt-cancel")
                                     .ghost()
                                     .label("Cancel")
-                                    .on_click(cx.listener(|_, _: &ClickEvent, window, _| {
-                                        window.remove_window()
+                                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                        cx.emit(ViewerEvent::Close)
                                     })),
                             )
                             .child(ui::spacer())
@@ -1422,7 +1407,7 @@ impl Viewer {
                                 })),
                         )
                         .child(Button::new("close").ghost().label("Close").on_click(
-                            cx.listener(|_, _: &ClickEvent, window, _| window.remove_window()),
+                            cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ViewerEvent::Close)),
                         ))
                         .child(ui::spacer())
                         .child(ui::hint(&["Enter"], "Reconnect", look))

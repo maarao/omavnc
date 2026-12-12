@@ -50,10 +50,26 @@ impl Shared {
         if !self.can_resize.load(Ordering::SeqCst) {
             return;
         }
-        let (w, h) = (width.clamp(1, u16::MAX as u32) as u16, height.clamp(1, u16::MAX as u32) as u16);
+        let (w, h) = (
+            width.clamp(1, u16::MAX as u32) as u16,
+            height.clamp(1, u16::MAX as u32) as u16,
+        );
         let screen = match lock(&self.screens).first() {
-            Some(s) => Screen { x: 0, y: 0, w, h, ..*s },
-            None => Screen { id: 0, x: 0, y: 0, w, h, flags: 0 },
+            Some(s) => Screen {
+                x: 0,
+                y: 0,
+                w,
+                h,
+                ..*s
+            },
+            None => Screen {
+                id: 0,
+                x: 0,
+                y: 0,
+                w,
+                h,
+                flags: 0,
+            },
         };
         self.send(proto::set_desktop_size(w, h, &[screen]));
     }
@@ -76,7 +92,11 @@ pub(crate) fn start(config: Config) -> (Arc<Shared>, async_channel::Receiver<Eve
     std::thread::Builder::new()
         .name("rfb-session".into())
         .spawn(move || {
-            let mut events = Events { tx: events_tx, sent: 0, last_frame: None };
+            let mut events = Events {
+                tx: events_tx,
+                sent: 0,
+                last_frame: None,
+            };
             let result = run(&thread_shared, &config, rx, &mut events);
             thread_shared.live.store(false, Ordering::SeqCst);
             let _ = thread_shared.tx.send(Vec::new());
@@ -86,7 +106,9 @@ pub(crate) fn start(config: Config) -> (Arc<Shared>, async_channel::Receiver<Eve
             let err = match result {
                 _ if thread_shared.closed.load(Ordering::SeqCst) => None,
                 Ok(()) => None,
-                Err(Error::Io(e)) => Some(Error::Io(lock(&thread_shared.write_error).take().unwrap_or(e))),
+                Err(Error::Io(e)) => Some(Error::Io(
+                    lock(&thread_shared.write_error).take().unwrap_or(e),
+                )),
                 Err(e) => Some(e),
             };
             events.send(Event::Disconnected(err));
@@ -124,8 +146,13 @@ impl Events {
 }
 
 fn open(config: &Config) -> Result<TcpStream, Error> {
-    let addrs = (config.host.as_str(), config.port).to_socket_addrs().map_err(Error::Connect)?;
-    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{} resolved to no addresses", config.host));
+    let addrs = (config.host.as_str(), config.port)
+        .to_socket_addrs()
+        .map_err(Error::Connect)?;
+    let mut last = io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{} resolved to no addresses", config.host),
+    );
     for addr in addrs {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
             Ok(s) => return Ok(s),
@@ -139,7 +166,12 @@ fn closed_err() -> Error {
     Error::Io(io::Error::new(io::ErrorKind::ConnectionAborted, "closed"))
 }
 
-fn run(shared: &Shared, config: &Config, out_rx: mpsc::Receiver<Vec<u8>>, events: &mut Events) -> Result<(), Error> {
+fn run(
+    shared: &Shared,
+    config: &Config,
+    out_rx: mpsc::Receiver<Vec<u8>>,
+    events: &mut Events,
+) -> Result<(), Error> {
     if shared.closed.load(Ordering::SeqCst) {
         return Err(closed_err());
     }
@@ -150,7 +182,9 @@ fn run(shared: &Shared, config: &Config, out_rx: mpsc::Receiver<Vec<u8>>, events
         return Err(closed_err());
     }
 
-    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(Error::Io)?;
+    stream
+        .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+        .map_err(Error::Io)?;
     let mut writer = stream.try_clone().map_err(Error::Io)?;
     let mut reader = BufReader::with_capacity(1 << 16, stream);
     let init = crate::handshake::handshake(&mut reader, &mut writer, config)?;
@@ -163,9 +197,15 @@ fn run(shared: &Shared, config: &Config, out_rx: mpsc::Receiver<Vec<u8>>, events
     }
 
     // Initial messages go out before anything the viewer queues.
-    writer.write_all(&proto::set_pixel_format()).map_err(Error::Io)?;
-    writer.write_all(&proto::set_encodings()).map_err(Error::Io)?;
-    writer.write_all(&proto::update_request(false, width, height)).map_err(Error::Io)?;
+    writer
+        .write_all(&proto::set_pixel_format())
+        .map_err(Error::Io)?;
+    writer
+        .write_all(&proto::set_encodings())
+        .map_err(Error::Io)?;
+    writer
+        .write_all(&proto::update_request(false, width, height))
+        .map_err(Error::Io)?;
 
     let error_slot = shared.write_error.clone();
     std::thread::Builder::new()
@@ -178,14 +218,22 @@ fn run(shared: &Shared, config: &Config, out_rx: mpsc::Receiver<Vec<u8>>, events
         shared.live.store(false, Ordering::SeqCst);
         return Err(closed_err());
     }
-    if !events.send(Event::Connected { name: init.name, width: width as u32, height: height as u32 }) {
+    if !events.send(Event::Connected {
+        name: init.name,
+        width: width as u32,
+        height: height as u32,
+    }) {
         return Ok(());
     }
 
     message_loop(shared, &mut reader, events)
 }
 
-fn write_loop(mut stream: TcpStream, rx: mpsc::Receiver<Vec<u8>>, error: Arc<Mutex<Option<io::Error>>>) {
+fn write_loop(
+    mut stream: TcpStream,
+    rx: mpsc::Receiver<Vec<u8>>,
+    error: Arc<Mutex<Option<io::Error>>>,
+) {
     while let Ok(msg) = rx.recv() {
         if msg.is_empty() {
             break;
@@ -202,7 +250,8 @@ fn resize(fb: &mut Framebuffer, width: u16, height: u16) {
     fb.width = width as u32;
     fb.height = height as u32;
     fb.pixels.clear();
-    fb.pixels.resize(width as usize * height as usize, 0xFF00_0000);
+    fb.pixels
+        .resize(width as usize * height as usize, 0xFF00_0000);
     fb.generation += 1;
 }
 
@@ -235,7 +284,12 @@ fn message_loop<R: Read>(shared: &Shared, r: &mut R, events: &mut Events) -> Res
     }
 }
 
-fn framebuffer_update<R: Read>(shared: &Shared, r: &mut R, events: &mut Events, dec: &mut Decoders) -> Result<bool, Error> {
+fn framebuffer_update<R: Read>(
+    shared: &Shared,
+    r: &mut R,
+    events: &mut Events,
+    dec: &mut Decoders,
+) -> Result<bool, Error> {
     let _pad = r.read_u8().ctx()?;
     let count = r.read_u16().ctx()?;
     let mut resized = false;
@@ -294,7 +348,11 @@ fn framebuffer_update<R: Read>(shared: &Shared, r: &mut R, events: &mut Events, 
                 }
             }
             proto::ENC_LAST_RECT => break,
-            e => return Err(Error::Protocol(format!("server used unrequested encoding {e}"))),
+            e => {
+                return Err(Error::Protocol(format!(
+                    "server used unrequested encoding {e}"
+                )));
+            }
         }
     }
 
@@ -319,7 +377,10 @@ fn apply_size(shared: &Shared, events: &mut Events, w: u16, h: u16) -> bool {
         }
         resize(&mut fb, w, h);
     }
-    events.send(Event::Resized { width: w as u32, height: h as u32 });
+    events.send(Event::Resized {
+        width: w as u32,
+        height: h as u32,
+    });
     true
 }
 
@@ -330,7 +391,11 @@ mod tests {
     #[test]
     fn frame_updates_coalesce() {
         let (tx, rx) = async_channel::unbounded();
-        let mut ev = Events { tx, sent: 0, last_frame: None };
+        let mut ev = Events {
+            tx,
+            sent: 0,
+            last_frame: None,
+        };
         assert!(ev.frame_updated());
         assert!(ev.frame_updated());
         assert!(ev.send(Event::Bell));

@@ -3,13 +3,12 @@
 //! has text fields.
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions, div, prelude::FluentBuilder, px, size,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, div, prelude::FluentBuilder,
+    px,
 };
 use gpui_component::{
-    Root,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     switch::Switch,
@@ -19,7 +18,7 @@ use crate::{
     app::{AppState, Connections, ConnectionsEvent, with_secrets},
     store::{Connection, DEFAULT_PORT},
     theme::{Look, with_alpha},
-    ui, viewer,
+    ui,
 };
 
 const CONTEXT: &str = "Launcher";
@@ -58,26 +57,13 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-pub fn open(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(940.0), px(620.0)), cx);
-    let options = WindowOptions {
-        app_id: Some("omavnc".into()),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Omavnc".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(640.0), px(420.0))),
-        ..Default::default()
-    };
-    let result = cx.open_window(options, |window, cx| {
-        let launcher = cx.new(|cx| Launcher::new(window, cx));
-        cx.new(|cx| Root::new(launcher, window, cx))
-    });
-    if let Err(e) = result {
-        log::error!("can't open the launcher window: {e}");
-    }
+/// What the launcher asks of the window around it.
+pub enum LauncherEvent {
+    /// Connect to this, with the remembered password if there is one.
+    Connect(Connection, Option<String>),
 }
+
+impl EventEmitter<LauncherEvent> for Launcher {}
 
 #[derive(Clone, PartialEq)]
 enum Mode {
@@ -117,7 +103,7 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = AppState::get(cx).connections.clone();
         let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             let placeholder = placeholder.to_string();
@@ -264,7 +250,7 @@ impl Launcher {
         };
         self.notice = None;
         if !connection.remember_password {
-            viewer::open(connection, None, cx);
+            cx.emit(LauncherEvent::Connect(connection, None));
             return;
         }
         let id = connection.id.clone();
@@ -284,7 +270,7 @@ impl Launcher {
                         None
                     }
                 };
-                viewer::open(connection, password, cx);
+                cx.emit(LauncherEvent::Connect(connection, password));
             })
             .ok();
         })

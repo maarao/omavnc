@@ -11,13 +11,12 @@ description = "A VNC viewer for Omarchy"
 [dependencies]
 rfb = { path = "crates/rfb" }
 # gpui-component is built on the `gpui-pre` snapshot of GPUI (lib name `gpui`),
-# pinned exactly; the platform backend lives in a separate crate. 0.11 is the
-# newest pair that builds on Rust 1.99: gpui-pre 0.3.15+ (gpui-component
-# 0.12/0.13) use `str::trim_prefix`, which is still unstable there.
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["wayland", "x11"] }
-gpui-component = "=0.11.0"
-gpui-kit-assets = "=0.11.0"
+# pinned exactly to the version gpui-component asks for; the platform backend
+# lives in a separate crate. Needs Rust 1.100+ (see rust-toolchain.toml).
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["wayland", "x11"] }
+gpui-component = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
 bytemuck = "1"
 image = { version = "0.25", default-features = false }
 async-channel = "2"

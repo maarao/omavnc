@@ -71,11 +71,18 @@ impl Peer {
     fn client_setup(&mut self, w: u16, h: u16) {
         let spf = self.read(20);
         assert_eq!(&spf[..4], &[0, 0, 0, 0]);
-        assert_eq!(&spf[4..], &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+        assert_eq!(
+            &spf[4..],
+            &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
+        );
         let head = self.read(4);
         assert_eq!(&head[..2], &[2, 0]);
         let n = u16::from_be_bytes([head[2], head[3]]) as usize;
-        let encs: Vec<i32> = self.read(4 * n).chunks(4).map(|c| i32::from_be_bytes(c.try_into().unwrap())).collect();
+        let encs: Vec<i32> = self
+            .read(4 * n)
+            .chunks(4)
+            .map(|c| i32::from_be_bytes(c.try_into().unwrap()))
+            .collect();
         assert_eq!(encs, vec![7, 16, 1, 0, -239, -223, -308, -224, -250, -24]);
         self.expect_request(false, w, h);
     }
@@ -179,7 +186,10 @@ fn apple_dh_full_exchange() {
     let (port, server) = serve(|p| {
         assert_eq!(p.greet_38(&[129, 5, 30, 2]), 30);
         let (user, pass) = p.apple_dh();
-        assert_eq!((user.as_str(), pass.as_str()), ("maanav", "hunter2 ünïcode"));
+        assert_eq!(
+            (user.as_str(), pass.as_str()),
+            ("maanav", "hunter2 ünïcode")
+        );
         p.u32_out(0);
         p.server_init(32, 16, "wayvnc", true);
         p.client_setup(32, 16);
@@ -187,7 +197,11 @@ fn apple_dh_full_exchange() {
     });
     let (session, rx) = rfb::connect(config(port, Some("maanav"), Some("hunter2 ünïcode")));
     match next(&rx) {
-        Event::Connected { name, width, height } => assert_eq!((name.as_str(), width, height), ("wayvnc", 32, 16)),
+        Event::Connected {
+            name,
+            width,
+            height,
+        } => assert_eq!((name.as_str(), width, height), ("wayvnc", 32, 16)),
         e => panic!("{e:?}"),
     }
     let fb = session.framebuffer();
@@ -344,7 +358,10 @@ fn credentials_required() {
         p.expect_eof();
     });
     let (_session, rx) = rfb::connect(config(port, None, None));
-    assert!(matches!(disconnect_error(&rx), Some(Error::CredentialsRequired(CredentialKind::Password))));
+    assert!(matches!(
+        disconnect_error(&rx),
+        Some(Error::CredentialsRequired(CredentialKind::Password))
+    ));
     server.join().unwrap();
 }
 
@@ -373,7 +390,9 @@ fn server_refusal_and_garbage() {
         p.string_out(b"Too many security failures");
     });
     let (_session, rx) = rfb::connect(config(port, None, None));
-    assert!(matches!(disconnect_error(&rx), Some(Error::Protocol(m)) if m.contains("Too many security failures")));
+    assert!(
+        matches!(disconnect_error(&rx), Some(Error::Protocol(m)) if m.contains("Too many security failures"))
+    );
     server.join().unwrap();
 
     let (port, server) = serve(|p| p.write(b"HTTP/1.1 200\n"));
@@ -384,7 +403,11 @@ fn server_refusal_and_garbage() {
 
 #[test]
 fn connect_refused() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let (_session, rx) = rfb::connect(config(port, None, None));
     assert!(matches!(disconnect_error(&rx), Some(Error::Connect(_))));
 }
@@ -458,7 +481,11 @@ fn full_session() {
     assert!(!session.can_resize());
     session.request_resize(100, 100); // unsupported yet: ignored
     match next(&rx) {
-        Event::Connected { name, width, height } => assert_eq!((name.as_str(), width, height), ("mock", 4, 2)),
+        Event::Connected {
+            name,
+            width,
+            height,
+        } => assert_eq!((name.as_str(), width, height), ("mock", 4, 2)),
         e => panic!("{e:?}"),
     }
     match next(&rx) {
@@ -472,7 +499,13 @@ fn full_session() {
     {
         let fb = session.framebuffer();
         let fb = fb.lock().unwrap();
-        assert_eq!(fb.pixels, vec![0xFF102030, 0xFF010203, 0xFFAABBCC, 0xFFAABBCC, 0xFF000000, 0xFF000000, 0xFFAABBCC, 0xFFAABBCC]);
+        assert_eq!(
+            fb.pixels,
+            vec![
+                0xFF102030, 0xFF010203, 0xFFAABBCC, 0xFFAABBCC, 0xFF000000, 0xFF000000, 0xFFAABBCC,
+                0xFFAABBCC
+            ]
+        );
         assert!(fb.generation >= 2);
     }
     assert!(matches!(next(&rx), Event::Bell));
@@ -482,7 +515,13 @@ fn full_session() {
     session.key(rfb::char_keysym('a'), true);
     session.clipboard("a€");
 
-    assert!(matches!(next(&rx), Event::Resized { width: 8, height: 4 }));
+    assert!(matches!(
+        next(&rx),
+        Event::Resized {
+            width: 8,
+            height: 4
+        }
+    ));
     assert!(matches!(next(&rx), Event::FrameUpdated));
     assert!(session.can_resize());
     assert_eq!(session.framebuffer().lock().unwrap().pixels.len(), 32);
@@ -500,8 +539,20 @@ fn full_session() {
         }
     }
     assert!(matches!(rest[0], Event::FrameUpdated), "{rest:?}");
-    assert!(matches!(rest[1], Event::Resized { width: 6, height: 3 }), "{rest:?}");
-    assert!(rest.len() == 3 || (rest.len() == 4 && matches!(rest[2], Event::FrameUpdated)), "{rest:?}");
+    assert!(
+        matches!(
+            rest[1],
+            Event::Resized {
+                width: 6,
+                height: 3
+            }
+        ),
+        "{rest:?}"
+    );
+    assert!(
+        rest.len() == 3 || (rest.len() == 4 && matches!(rest[2], Event::FrameUpdated)),
+        "{rest:?}"
+    );
     assert_eq!(session.framebuffer().lock().unwrap().width, 6);
 
     session.close();

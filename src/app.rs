@@ -1,8 +1,8 @@
-//! App-wide state: the saved connections, the keyring, and open viewers.
+//! App-wide state: the saved connections and the keyring.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
-use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global};
 
 use crate::{
     paths::Paths,
@@ -16,9 +16,6 @@ pub struct AppState {
     pub connections: Entity<Connections>,
     /// `--demo`: connections go to the built-in demo server.
     pub demo: Option<DemoAuth>,
-    /// Open viewer windows by connection id, so connecting twice focuses
-    /// the window already there.
-    pub viewers: HashMap<String, AnyWindowHandle>,
 }
 
 impl Global for AppState {}

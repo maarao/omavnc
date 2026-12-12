@@ -343,11 +343,7 @@ mod tests {
     fn first_run_imports_tigervnc_history() {
         let dir = tempfile::tempdir().unwrap();
         let history = dir.path().join("tigervnc.history");
-        fs::write(
-            &history,
-            "192.0.2.10:5900\nbox:1\n\n192.0.2.10:5900\n",
-        )
-        .unwrap();
+        fs::write(&history, "192.0.2.10:5900\nbox:1\n\n192.0.2.10:5900\n").unwrap();
         let path = dir.path().join("cfg/omavnc/connections.toml");
 
         let store = Store::load_or_import(path.clone(), &history).unwrap();

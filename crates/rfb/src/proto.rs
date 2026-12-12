@@ -24,7 +24,10 @@ pub(crate) fn violation(msg: impl Into<String>) -> io::Error {
 
 /// Turn an I/O error into the public error, unwrapping protocol violations.
 pub(crate) fn classify(e: io::Error) -> Error {
-    let msg = e.get_ref().and_then(|inner| inner.downcast_ref::<Violation>()).map(|v| v.0.clone());
+    let msg = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Violation>())
+        .map(|v| v.0.clone());
     match msg {
         Some(msg) => Error::Protocol(msg),
         None => Error::Io(e),
@@ -111,7 +114,9 @@ pub(crate) fn latin1_decode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn latin1_encode(text: &str) -> Vec<u8> {
-    text.chars().map(|c| if (c as u32) < 0x100 { c as u8 } else { b'?' }).collect()
+    text.chars()
+        .map(|c| if (c as u32) < 0x100 { c as u8 } else { b'?' })
+        .collect()
 }
 
 // Encodings.
@@ -222,7 +227,10 @@ mod tests {
     fn pixel_format_layout() {
         let m = set_pixel_format();
         assert_eq!(m.len(), 20);
-        assert_eq!(&m[4..], &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+        assert_eq!(
+            &m[4..],
+            &[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -243,6 +251,9 @@ mod tests {
     #[test]
     fn violation_classifies_as_protocol() {
         assert!(matches!(classify(violation("x")), Error::Protocol(m) if m == "x"));
-        assert!(matches!(classify(io::ErrorKind::UnexpectedEof.into()), Error::Io(_)));
+        assert!(matches!(
+            classify(io::ErrorKind::UnexpectedEof.into()),
+            Error::Io(_)
+        ));
     }
 }

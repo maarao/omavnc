@@ -8,12 +8,13 @@ mod palette;
 mod paths;
 mod remote;
 mod secrets;
+mod shell;
 mod store;
 mod theme;
 mod ui;
 mod viewer;
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use gpui::{App, AppContext, CursorHideMode, QuitMode};
 
@@ -84,16 +85,15 @@ fn main() {
                 secrets,
                 connections,
                 demo,
-                viewers: HashMap::new(),
             });
 
             match demo {
                 Some(_) => {
                     let mut c = Connection::new("Demo", "demo.invalid", 5900);
                     c.id = "demo".into();
-                    viewer::open(c, None, cx);
+                    shell::open(Some(c), cx);
                 }
-                None => launcher::open(cx),
+                None => shell::open(None, cx),
             }
             cx.activate(true);
         });

@@ -14,7 +14,6 @@ use crate::{Cursor, Framebuffer};
 
 const OPAQUE: u32 = 0xFF00_0000;
 
-
 /// A decoded rectangle, ready to blit.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Rect {
@@ -44,7 +43,12 @@ pub(crate) fn decode_raw<R: Read>(r: &mut R, w: u16, h: u16) -> io::Result<Vec<u
 
 /// Inflate `input` on a persistent zlib stream, consuming all of it. At
 /// least `expect` bytes must come out, and no more than `limit`.
-fn inflate(stream: &mut Decompress, input: &[u8], expect: usize, limit: usize) -> io::Result<Vec<u8>> {
+fn inflate(
+    stream: &mut Decompress,
+    input: &[u8],
+    expect: usize,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(expect + 64);
     let mut pos = 0;
     loop {
@@ -60,12 +64,18 @@ fn inflate(stream: &mut Decompress, input: &[u8], expect: usize, limit: usize) -
         if out.len() > limit {
             return Err(violation("zlib data inflates too far"));
         }
-        if status == Status::StreamEnd || !progressed || (pos == input.len() && out.capacity() > out.len()) {
+        if status == Status::StreamEnd
+            || !progressed
+            || (pos == input.len() && out.capacity() > out.len())
+        {
             break;
         }
     }
     if out.len() < expect {
-        return Err(violation(format!("zlib data too short ({} of {expect} bytes)", out.len())));
+        return Err(violation(format!(
+            "zlib data too short ({} of {expect} bytes)",
+            out.len()
+        )));
     }
     Ok(out)
 }
@@ -77,7 +87,10 @@ pub(crate) struct Decoders {
 
 impl Default for Decoders {
     fn default() -> Self {
-        Self { zrle: Decompress::new(true), tight: std::array::from_fn(|_| Decompress::new(true)) }
+        Self {
+            zrle: Decompress::new(true),
+            tight: std::array::from_fn(|_| Decompress::new(true)),
+        }
     }
 }
 
@@ -112,11 +125,22 @@ impl Decoders {
                 let pixels = match filter {
                     0 => {
                         let data = self.tight_data(r, stream, w * 3 * h)?;
-                        data.as_chunks::<3>().0.iter().take(w * h).map(|p| tpixel(p)).collect()
+                        data.as_chunks::<3>()
+                            .0
+                            .iter()
+                            .take(w * h)
+                            .map(|p| tpixel(p))
+                            .collect()
                     }
                     1 => {
                         let n = r.read_u8()? as usize + 1;
-                        let palette: Vec<u32> = r.read_vec(n * 3)?.as_chunks::<3>().0.iter().map(|p| tpixel(p)).collect();
+                        let palette: Vec<u32> = r
+                            .read_vec(n * 3)?
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|p| tpixel(p))
+                            .collect();
                         if n == 2 {
                             let row = w.div_ceil(8);
                             let data = self.tight_data(r, stream, row * h)?;
@@ -132,7 +156,11 @@ impl Decoders {
                             let data = self.tight_data(r, stream, w * h)?;
                             data[..w * h]
                                 .iter()
-                                .map(|&i| palette.get(i as usize).copied().ok_or_else(|| violation("Tight palette index out of range")))
+                                .map(|&i| {
+                                    palette.get(i as usize).copied().ok_or_else(|| {
+                                        violation("Tight palette index out of range")
+                                    })
+                                })
                                 .collect::<io::Result<_>>()?
                         }
                     }
@@ -150,7 +178,12 @@ impl Decoders {
 
     /// Basic-compression payload: raw when under 12 bytes, else compact
     /// length plus zlib data on the given stream.
-    fn tight_data<R: Read>(&mut self, r: &mut R, stream: usize, size: usize) -> io::Result<Vec<u8>> {
+    fn tight_data<R: Read>(
+        &mut self,
+        r: &mut R,
+        stream: usize,
+        size: usize,
+    ) -> io::Result<Vec<u8>> {
         if size < 12 {
             return r.read_vec(size);
         }
@@ -184,7 +217,11 @@ fn gradient(data: &[u8], w: usize, h: usize) -> Vec<u32> {
         for x in 0..w {
             for c in 0..3 {
                 let up = prev[x * 3 + c] as i32;
-                let (left, upleft) = if x > 0 { (cur[(x - 1) * 3 + c] as i32, prev[(x - 1) * 3 + c] as i32) } else { (0, 0) };
+                let (left, upleft) = if x > 0 {
+                    (cur[(x - 1) * 3 + c] as i32, prev[(x - 1) * 3 + c] as i32)
+                } else {
+                    (0, 0)
+                };
                 let pred = (left + up - upleft).clamp(0, 255) as u8;
                 cur[x * 3 + c] = pred.wrapping_add(data[(y * w + x) * 3 + c]);
             }
@@ -198,12 +235,25 @@ fn gradient(data: &[u8], w: usize, h: usize) -> Vec<u32> {
 fn decode_jpeg(data: &[u8], w: usize, h: usize) -> io::Result<Vec<u32>> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut dec = JpegDecoder::new_with_options(ZCursor::new(data), options);
-    let rgb = dec.decode().map_err(|e| violation(format!("Tight JPEG: {e:?}")))?;
-    let info = dec.info().ok_or_else(|| violation("Tight JPEG: no header"))?;
+    let rgb = dec
+        .decode()
+        .map_err(|e| violation(format!("Tight JPEG: {e:?}")))?;
+    let info = dec
+        .info()
+        .ok_or_else(|| violation("Tight JPEG: no header"))?;
     if (info.width as usize, info.height as usize) != (w, h) || rgb.len() < w * h * 3 {
-        return Err(violation(format!("Tight JPEG is {}x{}, rectangle is {w}x{h}", info.width, info.height)));
+        return Err(violation(format!(
+            "Tight JPEG is {}x{}, rectangle is {w}x{h}",
+            info.width, info.height
+        )));
     }
-    Ok(rgb.as_chunks::<3>().0.iter().take(w * h).map(|p| tpixel(p)).collect())
+    Ok(rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .take(w * h)
+        .map(|p| tpixel(p))
+        .collect())
 }
 
 fn decode_zrle_tiles(raw: &[u8], w: usize, h: usize) -> io::Result<Vec<u32>> {
@@ -249,7 +299,9 @@ fn zrle_tile<R: Read>(r: &mut R, tw: usize, th: usize) -> io::Result<Vec<u32>> {
         }
         1 => px.resize(n, read_cpixel(r)?),
         2..=16 => {
-            let palette: Vec<u32> = (0..sub).map(|_| read_cpixel(r)).collect::<io::Result<_>>()?;
+            let palette: Vec<u32> = (0..sub)
+                .map(|_| read_cpixel(r))
+                .collect::<io::Result<_>>()?;
             let bits = match sub {
                 2 => 1,
                 3..=4 => 2,
@@ -261,7 +313,11 @@ fn zrle_tile<R: Read>(r: &mut R, tw: usize, th: usize) -> io::Result<Vec<u32>> {
                 for x in 0..tw {
                     let bit = x * bits;
                     let idx = data[y * row + bit / 8] >> (8 - bits - bit % 8) & ((1 << bits) - 1);
-                    px.push(*palette.get(idx as usize).ok_or_else(|| violation("ZRLE palette index out of range"))?);
+                    px.push(
+                        *palette
+                            .get(idx as usize)
+                            .ok_or_else(|| violation("ZRLE palette index out of range"))?,
+                    );
                 }
             }
         }
@@ -276,10 +332,14 @@ fn zrle_tile<R: Read>(r: &mut R, tw: usize, th: usize) -> io::Result<Vec<u32>> {
             }
         }
         130..=255 => {
-            let palette: Vec<u32> = (0..sub - 128).map(|_| read_cpixel(r)).collect::<io::Result<_>>()?;
+            let palette: Vec<u32> = (0..sub - 128)
+                .map(|_| read_cpixel(r))
+                .collect::<io::Result<_>>()?;
             while px.len() < n {
                 let b = r.read_u8()?;
-                let p = *palette.get((b & 0x7f) as usize).ok_or_else(|| violation("ZRLE palette index out of range"))?;
+                let p = *palette
+                    .get((b & 0x7f) as usize)
+                    .ok_or_else(|| violation("ZRLE palette index out of range"))?;
                 let len = if b & 0x80 != 0 { run_length(r)? } else { 1 };
                 if px.len() + len > n {
                     return Err(violation("ZRLE run overflows tile"));
@@ -293,7 +353,13 @@ fn zrle_tile<R: Read>(r: &mut R, tw: usize, th: usize) -> io::Result<Vec<u32>> {
 }
 
 /// Cursor pseudo-encoding: pixels then a 1-bpp mask, to straight RGBA.
-pub(crate) fn decode_cursor<R: Read>(r: &mut R, hotspot_x: u16, hotspot_y: u16, w: u16, h: u16) -> io::Result<Cursor> {
+pub(crate) fn decode_cursor<R: Read>(
+    r: &mut R,
+    hotspot_x: u16,
+    hotspot_y: u16,
+    w: u16,
+    h: u16,
+) -> io::Result<Cursor> {
     let (wu, hu) = (w as usize, h as usize);
     let pixels = r.read_vec(wu * hu * 4)?;
     let row = wu.div_ceil(8);
@@ -309,7 +375,13 @@ pub(crate) fn decode_cursor<R: Read>(r: &mut R, hotspot_x: u16, hotspot_y: u16, 
             }
         }
     }
-    Ok(Cursor { width: w as u32, height: h as u32, hotspot_x: hotspot_x as u32, hotspot_y: hotspot_y as u32, rgba })
+    Ok(Cursor {
+        width: w as u32,
+        height: h as u32,
+        hotspot_x: hotspot_x as u32,
+        hotspot_y: hotspot_y as u32,
+        rgba,
+    })
 }
 
 /// Clip a rectangle to the framebuffer: (x, y, w, h) in bounds, or None.
@@ -325,7 +397,9 @@ fn clip(fb: &Framebuffer, x: u16, y: u16, w: u16, h: u16) -> Option<(usize, usiz
 }
 
 pub(crate) fn blit(fb: &mut Framebuffer, x: u16, y: u16, w: u16, h: u16, rect: &Rect) {
-    let Some((cx, cy, cw, ch)) = clip(fb, x, y, w, h) else { return };
+    let Some((cx, cy, cw, ch)) = clip(fb, x, y, w, h) else {
+        return;
+    };
     let fw = fb.width as usize;
     for row in 0..ch {
         let dst = &mut fb.pixels[(cy + row) * fw + cx..][..cw];
@@ -338,13 +412,21 @@ pub(crate) fn blit(fb: &mut Framebuffer, x: u16, y: u16, w: u16, h: u16, rect: &
 
 pub(crate) fn copy_rect(fb: &mut Framebuffer, sx: u16, sy: u16, x: u16, y: u16, w: u16, h: u16) {
     // Clip both source and destination.
-    let Some((_, _, sw, sh)) = clip(fb, sx, sy, w, h) else { return };
-    let Some((dx, dy, dw, dh)) = clip(fb, x, y, w, h) else { return };
+    let Some((_, _, sw, sh)) = clip(fb, sx, sy, w, h) else {
+        return;
+    };
+    let Some((dx, dy, dw, dh)) = clip(fb, x, y, w, h) else {
+        return;
+    };
     let (cw, ch) = (sw.min(dw), sh.min(dh));
     let (sx, sy) = (sx as usize, sy as usize);
     let fw = fb.width as usize;
     // Copy rows in an order that's safe for overlapping areas.
-    let rows: Box<dyn Iterator<Item = usize>> = if dy > sy { Box::new((0..ch).rev()) } else { Box::new(0..ch) };
+    let rows: Box<dyn Iterator<Item = usize>> = if dy > sy {
+        Box::new((0..ch).rev())
+    } else {
+        Box::new(0..ch)
+    };
     for row in rows {
         let src = (sy + row) * fw + sx;
         fb.pixels.copy_within(src..src + cw, (dy + row) * fw + dx);
@@ -361,7 +443,12 @@ mod tests {
     use flate2::{Compress, Compression, FlushCompress};
 
     fn fb(w: u32, h: u32) -> Framebuffer {
-        Framebuffer { width: w, height: h, pixels: vec![OPAQUE; (w * h) as usize], generation: 0 }
+        Framebuffer {
+            width: w,
+            height: h,
+            pixels: vec![OPAQUE; (w * h) as usize],
+            generation: 0,
+        }
     }
 
     /// Compress with a sync flush, as VNC servers do on a persistent stream.
@@ -391,7 +478,10 @@ mod tests {
         assert_eq!(px, vec![0xFF112233, 0xFFDDEEFF]);
         let mut f = fb(3, 2);
         blit(&mut f, 1, 1, 2, 1, &Rect::Pixels(px));
-        assert_eq!(f.pixels, vec![OPAQUE, OPAQUE, OPAQUE, OPAQUE, 0xFF112233, 0xFFDDEEFF]);
+        assert_eq!(
+            f.pixels,
+            vec![OPAQUE, OPAQUE, OPAQUE, OPAQUE, 0xFF112233, 0xFFDDEEFF]
+        );
         // Truncated data is an error.
         assert!(decode_raw(&mut &data[..5], 2, 1).is_err());
     }
@@ -494,7 +584,10 @@ mod tests {
     fn tight_fill() {
         let mut d = Decoders::default();
         let data = [0x80, 0x12, 0x34, 0x56];
-        assert_eq!(d.tight(&mut &data[..], 10, 10).unwrap(), Rect::Fill(0xFF123456));
+        assert_eq!(
+            d.tight(&mut &data[..], 10, 10).unwrap(),
+            Rect::Fill(0xFF123456)
+        );
     }
 
     #[test]
@@ -502,7 +595,10 @@ mod tests {
         let mut d = Decoders::default();
         // Small (< 12 bytes): 2 pixels uncompressed, no filter id.
         let data = [0x00, 1, 2, 3, 4, 5, 6];
-        assert_eq!(d.tight(&mut &data[..], 2, 1).unwrap(), Rect::Pixels(vec![0xFF010203, 0xFF040506]));
+        assert_eq!(
+            d.tight(&mut &data[..], 2, 1).unwrap(),
+            Rect::Pixels(vec![0xFF010203, 0xFF040506])
+        );
 
         // Compressed on stream 2 with explicit copy filter, twice to check
         // the stream persists, then reset it.
@@ -514,7 +610,10 @@ mod tests {
             let mut msg = vec![0x60, 0x00];
             msg.extend(compact(z.len()));
             msg.extend(&z);
-            assert_eq!(d.tight(&mut &msg[..], 5, 4).unwrap(), Rect::Pixels(expect.clone()));
+            assert_eq!(
+                d.tight(&mut &msg[..], 5, 4).unwrap(),
+                Rect::Pixels(expect.clone())
+            );
         }
         let mut c = Compress::new(Compression::default(), true);
         let z = deflate(&mut c, &pixels);
@@ -538,7 +637,9 @@ mod tests {
         let mut msg = vec![0x40, 1, 1];
         msg.extend_from_slice(&[0xff, 0, 0, 0, 0, 0xff]);
         msg.extend_from_slice(&[0b1000_0000, 0b0100_0000, 0b0000_0000, 0b0000_0000]);
-        let Rect::Pixels(px) = d.tight(&mut &msg[..], 10, 2).unwrap() else { panic!() };
+        let Rect::Pixels(px) = d.tight(&mut &msg[..], 10, 2).unwrap() else {
+            panic!()
+        };
         let (r_, b_) = (0xFFFF0000, 0xFF0000FF);
         assert_eq!(px[0], b_);
         assert_eq!(px[9], b_);
@@ -553,7 +654,9 @@ mod tests {
         msg.extend_from_slice(&[1, 0, 0, 0, 2, 0, 0, 0, 3]);
         msg.extend(compact(z.len()));
         msg.extend(&z);
-        let Rect::Pixels(px) = d.tight(&mut &msg[..], 4, 4).unwrap() else { panic!() };
+        let Rect::Pixels(px) = d.tight(&mut &msg[..], 4, 4).unwrap() else {
+            panic!()
+        };
         let pal = [0xFF010000, 0xFF000200, 0xFF000003];
         assert_eq!(px, idx.iter().map(|&i| pal[i as usize]).collect::<Vec<_>>());
     }
@@ -561,7 +664,14 @@ mod tests {
     #[test]
     fn tight_gradient_filter() {
         // Encode a 3x2 image with the gradient predictor.
-        let img: [[u8; 3]; 6] = [[10, 20, 30], [15, 25, 35], [200, 100, 50], [12, 22, 32], [250, 5, 100], [0, 0, 0]];
+        let img: [[u8; 3]; 6] = [
+            [10, 20, 30],
+            [15, 25, 35],
+            [200, 100, 50],
+            [12, 22, 32],
+            [250, 5, 100],
+            [0, 0, 0],
+        ];
         let (w, h) = (3usize, 2usize);
         let mut enc = Vec::new();
         let at = |x: usize, y: usize, c: usize| i32::from(img[y * w + x][c]);
@@ -570,7 +680,11 @@ mod tests {
                 for (c, &value) in img[y * w + x].iter().enumerate() {
                     let up = if y > 0 { at(x, y - 1, c) } else { 0 };
                     let left = if x > 0 { at(x - 1, y, c) } else { 0 };
-                    let ul = if x > 0 && y > 0 { at(x - 1, y - 1, c) } else { 0 };
+                    let ul = if x > 0 && y > 0 {
+                        at(x - 1, y - 1, c)
+                    } else {
+                        0
+                    };
                     let pred = (left + up - ul).clamp(0, 255) as u8;
                     enc.push(value.wrapping_sub(pred));
                 }
@@ -582,7 +696,9 @@ mod tests {
         msg.extend(compact(z.len()));
         msg.extend(&z);
         let mut d = Decoders::default();
-        let Rect::Pixels(px) = d.tight(&mut &msg[..], 3, 2).unwrap() else { panic!() };
+        let Rect::Pixels(px) = d.tight(&mut &msg[..], 3, 2).unwrap() else {
+            panic!()
+        };
         assert_eq!(px, img.iter().map(|p| tpixel(p)).collect::<Vec<_>>());
     }
 
@@ -591,16 +707,26 @@ mod tests {
         let (w, h) = (16u16, 8u16);
         let mut rgb = Vec::new();
         for i in 0..(w * h) {
-            rgb.extend_from_slice(if i % 16 < 8 { &[255, 0, 0] } else { &[0, 0, 255] });
+            rgb.extend_from_slice(if i % 16 < 8 {
+                &[255, 0, 0]
+            } else {
+                &[0, 0, 255]
+            });
         }
         let mut jpeg = Vec::new();
-        jpeg_encoder::Encoder::new(&mut jpeg, 100).encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).unwrap();
+        jpeg_encoder::Encoder::new(&mut jpeg, 100)
+            .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
         let mut msg = vec![0x90];
         msg.extend(compact(jpeg.len()));
         msg.extend(&jpeg);
         let mut d = Decoders::default();
-        let Rect::Pixels(px) = d.tight(&mut &msg[..], w, h).unwrap() else { panic!() };
-        let near = |p: u32, q: u32| (0..3).all(|s| ((p >> (s * 8)) as u8).abs_diff((q >> (s * 8)) as u8) < 24);
+        let Rect::Pixels(px) = d.tight(&mut &msg[..], w, h).unwrap() else {
+            panic!()
+        };
+        let near = |p: u32, q: u32| {
+            (0..3).all(|s| ((p >> (s * 8)) as u8).abs_diff((q >> (s * 8)) as u8) < 24)
+        };
         assert!(near(px[2], 0xFFFF0000), "{:08x}", px[2]);
         assert!(near(px[13], 0xFF0000FF), "{:08x}", px[13]);
         assert!(px.iter().all(|p| p >> 24 == 0xFF));
@@ -611,7 +737,11 @@ mod tests {
     #[test]
     fn tight_rejects_unknown() {
         assert!(Decoders::default().tight(&mut &[0xA0u8][..], 1, 1).is_err());
-        assert!(Decoders::default().tight(&mut &[0x40u8, 7][..], 1, 1).is_err());
+        assert!(
+            Decoders::default()
+                .tight(&mut &[0x40u8, 7][..], 1, 1)
+                .is_err()
+        );
     }
 
     #[test]

@@ -33,7 +33,8 @@ impl Drop for Server {
 fn free_display() -> u32 {
     (40..200)
         .find(|n| {
-            !PathBuf::from(format!("/tmp/.X{n}-lock")).exists() && !PathBuf::from(format!("/tmp/.X11-unix/X{n}")).exists()
+            !PathBuf::from(format!("/tmp/.X{n}-lock")).exists()
+                && !PathBuf::from(format!("/tmp/.X11-unix/X{n}")).exists()
         })
         .expect("no free X display")
 }
@@ -50,12 +51,24 @@ fn start_xvnc() -> Server {
         .stderr(Stdio::null())
         .spawn()
         .expect("vncpasswd must be installed");
-    vncpasswd.stdin.take().unwrap().write_all(format!("{PASSWORD}\n{PASSWORD}\n").as_bytes()).unwrap();
+    vncpasswd
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PASSWORD}\n{PASSWORD}\n").as_bytes())
+        .unwrap();
     let out = vncpasswd.wait_with_output().unwrap();
-    assert!(out.status.success() && !out.stdout.is_empty(), "vncpasswd -f failed");
+    assert!(
+        out.status.success() && !out.stdout.is_empty(),
+        "vncpasswd -f failed"
+    );
     std::fs::write(&passwd_file, &out.stdout).unwrap();
 
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let display = free_display();
     let child = Command::new("/usr/bin/Xvnc")
         .arg(format!(":{display}"))
@@ -63,12 +76,25 @@ fn start_xvnc() -> Server {
         .args(["-SecurityTypes", "VncAuth"])
         .arg("-PasswordFile")
         .arg(&passwd_file)
-        .args(["-geometry", "640x480", "-depth", "24", "-localhost", "-nolisten", "tcp"])
+        .args([
+            "-geometry",
+            "640x480",
+            "-depth",
+            "24",
+            "-localhost",
+            "-nolisten",
+            "tcp",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("Xvnc must be installed at /usr/bin/Xvnc");
-    let mut server = Server { child, dir, display, port };
+    let mut server = Server {
+        child,
+        dir,
+        display,
+        port,
+    };
 
     let deadline = Instant::now() + Duration::from_secs(15);
     while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -82,11 +108,21 @@ fn start_xvnc() -> Server {
 }
 
 fn config(port: u16, password: &str) -> Config {
-    Config { host: "127.0.0.1".into(), port, password: Some(password.into()), shared: true, ..Default::default() }
+    Config {
+        host: "127.0.0.1".into(),
+        port,
+        password: Some(password.into()),
+        shared: true,
+        ..Default::default()
+    }
 }
 
 /// Drain events until `pred` holds, failing after `timeout`.
-fn wait_until(rx: &async_channel::Receiver<Event>, timeout: Duration, mut pred: impl FnMut(&Event) -> bool) -> Vec<Event> {
+fn wait_until(
+    rx: &async_channel::Receiver<Event>,
+    timeout: Duration,
+    mut pred: impl FnMut(&Event) -> bool,
+) -> Vec<Event> {
     let deadline = Instant::now() + timeout;
     let mut seen = Vec::new();
     loop {
@@ -118,13 +154,19 @@ fn tigervnc_session() {
 
     let (session, rx) = rfb::connect(config(server.port, PASSWORD));
     match next(&rx) {
-        Event::Connected { width, height, name } => {
+        Event::Connected {
+            width,
+            height,
+            name,
+        } => {
             assert_eq!((width, height), (640, 480));
             assert!(!name.is_empty());
         }
         e => panic!("expected Connected, got {e:?}"),
     }
-    wait_until(&rx, Duration::from_secs(10), |e| matches!(e, Event::FrameUpdated));
+    wait_until(&rx, Duration::from_secs(10), |e| {
+        matches!(e, Event::FrameUpdated)
+    });
     let fb = session.framebuffer();
     {
         let fb = fb.lock().unwrap();
@@ -132,7 +174,10 @@ fn tigervnc_session() {
         assert_eq!(fb.pixels.len(), 640 * 480);
         assert!(fb.pixels.iter().all(|p| p >> 24 == 0xFF));
     }
-    assert!(session.can_resize(), "TigerVNC supports ExtendedDesktopSize");
+    assert!(
+        session.can_resize(),
+        "TigerVNC supports ExtendedDesktopSize"
+    );
 
     // Paint the root window and watch the pixels change.
     let status = Command::new("/usr/bin/xsetroot")
@@ -151,7 +196,10 @@ fn tigervnc_session() {
         if centre == target && corner == target {
             break;
         }
-        assert!(Instant::now() < deadline, "root colour never arrived: centre {centre:08x} corner {corner:08x}");
+        assert!(
+            Instant::now() < deadline,
+            "root colour never arrived: centre {centre:08x} corner {corner:08x}"
+        );
         let _ = next_within(&rx, Duration::from_millis(200));
     }
 
@@ -163,10 +211,21 @@ fn tigervnc_session() {
 
     // Resize via SetDesktopSize.
     session.request_resize(800, 600);
-    wait_until(&rx, Duration::from_secs(10), |e| matches!(e, Event::Resized { width: 800, height: 600 }));
+    wait_until(&rx, Duration::from_secs(10), |e| {
+        matches!(
+            e,
+            Event::Resized {
+                width: 800,
+                height: 600
+            }
+        )
+    });
     {
         let fb = fb.lock().unwrap();
-        assert_eq!((fb.width, fb.height, fb.pixels.len()), (800, 600, 800 * 600));
+        assert_eq!(
+            (fb.width, fb.height, fb.pixels.len()),
+            (800, 600, 800 * 600)
+        );
     }
     // The new area gets repainted with the root colour.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -175,7 +234,10 @@ fn tigervnc_session() {
         if p == target {
             break;
         }
-        assert!(Instant::now() < deadline, "resized area never painted: {p:08x}");
+        assert!(
+            Instant::now() < deadline,
+            "resized area never painted: {p:08x}"
+        );
         let _ = next_within(&rx, Duration::from_millis(200));
     }
 

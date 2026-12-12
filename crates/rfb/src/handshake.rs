@@ -26,7 +26,11 @@ pub(crate) struct ServerInit {
 }
 
 /// Run the handshake up to and including ServerInit.
-pub(crate) fn handshake<R: Read, W: Write>(r: &mut R, w: &mut W, config: &Config) -> Result<ServerInit, Error> {
+pub(crate) fn handshake<R: Read, W: Write>(
+    r: &mut R,
+    w: &mut W,
+    config: &Config,
+) -> Result<ServerInit, Error> {
     let minor = negotiate_version(r, w)?;
     let sec = negotiate_security(r, w, config, minor)?;
     match sec {
@@ -53,31 +57,57 @@ pub(crate) fn handshake<R: Read, W: Write>(r: &mut R, w: &mut W, config: &Config
     let _pixel_format: [u8; 16] = r.read_fixed().ctx()?;
     let name_len = r.read_u32().ctx()? as usize;
     let name = String::from_utf8_lossy(&r.read_vec(name_len).ctx()?).into_owned();
-    Ok(ServerInit { width, height, name })
+    Ok(ServerInit {
+        width,
+        height,
+        name,
+    })
 }
 
 /// Exchange ProtocolVersion; returns the minor version we speak (3, 7 or 8).
 fn negotiate_version<R: Read, W: Write>(r: &mut R, w: &mut W) -> Result<u32, Error> {
     let v: [u8; 12] = r.read_fixed().ctx()?;
-    let bad = || Error::Protocol(format!("not an RFB server (greeting {:?})", String::from_utf8_lossy(&v)));
+    let bad = || {
+        Error::Protocol(format!(
+            "not an RFB server (greeting {:?})",
+            String::from_utf8_lossy(&v)
+        ))
+    };
     if &v[..4] != b"RFB " || v[7] != b'.' || v[11] != b'\n' {
         return Err(bad());
     }
-    let num = |s: &[u8]| std::str::from_utf8(s).ok().and_then(|s| s.parse::<u32>().ok());
-    let (major, minor) = (num(&v[4..7]).ok_or_else(bad)?, num(&v[8..11]).ok_or_else(bad)?);
+    let num = |s: &[u8]| {
+        std::str::from_utf8(s)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+    };
+    let (major, minor) = (
+        num(&v[4..7]).ok_or_else(bad)?,
+        num(&v[8..11]).ok_or_else(bad)?,
+    );
     let ours = match (major, minor) {
-        (0..3, _) => return Err(Error::Protocol(format!("unsupported RFB version {major}.{minor}"))),
+        (0..3, _) => {
+            return Err(Error::Protocol(format!(
+                "unsupported RFB version {major}.{minor}"
+            )));
+        }
         (3, 0..7) => 3,
         (3, 7) => 7,
         // 3.8, Apple's 3.889, and anything newer speak 3.8.
         _ => 8,
     };
-    w.write_all(format!("RFB 003.{ours:03}\n").as_bytes()).ctx()?;
+    w.write_all(format!("RFB 003.{ours:03}\n").as_bytes())
+        .ctx()?;
     w.flush().ctx()?;
     Ok(ours)
 }
 
-fn negotiate_security<R: Read, W: Write>(r: &mut R, w: &mut W, config: &Config, minor: u32) -> Result<u8, Error> {
+fn negotiate_security<R: Read, W: Write>(
+    r: &mut R,
+    w: &mut W,
+    config: &Config,
+    minor: u32,
+) -> Result<u8, Error> {
     if minor < 7 {
         // 3.3: the server decides.
         let t = r.read_u32().ctx()?;
@@ -126,7 +156,9 @@ pub(crate) fn choose_security(types: &[u8], config: &Config) -> Result<u8, Error
         return Ok(SEC_NONE);
     }
     if types.contains(&SEC_APPLE_DH) {
-        return Err(Error::CredentialsRequired(CredentialKind::UsernameAndPassword));
+        return Err(Error::CredentialsRequired(
+            CredentialKind::UsernameAndPassword,
+        ));
     }
     if types.contains(&SEC_VNC) {
         return Err(Error::CredentialsRequired(CredentialKind::Password));
@@ -166,7 +198,8 @@ pub(crate) fn vnc_auth_response(password: &str, challenge: &[u8; 16]) -> [u8; 16
 
 fn vnc_auth<R: Read, W: Write>(r: &mut R, w: &mut W, password: &str) -> Result<(), Error> {
     let challenge: [u8; 16] = r.read_fixed().ctx()?;
-    w.write_all(&vnc_auth_response(password, &challenge)).ctx()?;
+    w.write_all(&vnc_auth_response(password, &challenge))
+        .ctx()?;
     w.flush().ctx()
 }
 
@@ -179,7 +212,8 @@ pub(crate) fn to_fixed_be(n: &BigUint, len: usize) -> Vec<u8> {
 }
 
 pub(crate) fn random_bytes(buf: &mut [u8]) -> Result<(), Error> {
-    getrandom::fill(buf).map_err(|e| Error::Io(std::io::Error::other(format!("no system randomness: {e}"))))
+    getrandom::fill(buf)
+        .map_err(|e| Error::Io(std::io::Error::other(format!("no system randomness: {e}"))))
 }
 
 /// The 128-byte Apple DH credential block: username in the first 64 bytes,
@@ -187,7 +221,12 @@ pub(crate) fn random_bytes(buf: &mut [u8]) -> Result<(), Error> {
 pub(crate) fn apple_credentials(username: &str, password: &str) -> Result<[u8; 128], Error> {
     let mut block = [0u8; 128];
     random_bytes(&mut block)?;
-    for (half, text) in block.as_chunks_mut::<64>().0.iter_mut().zip([username, password]) {
+    for (half, text) in block
+        .as_chunks_mut::<64>()
+        .0
+        .iter_mut()
+        .zip([username, password])
+    {
         let bytes = &text.as_bytes()[..text.len().min(63)];
         half[..bytes.len()].copy_from_slice(bytes);
         half[bytes.len()] = 0;
@@ -195,11 +234,18 @@ pub(crate) fn apple_credentials(username: &str, password: &str) -> Result<[u8; 1
     Ok(block)
 }
 
-fn apple_dh_auth<R: Read, W: Write>(r: &mut R, w: &mut W, username: &str, password: &str) -> Result<(), Error> {
+fn apple_dh_auth<R: Read, W: Write>(
+    r: &mut R,
+    w: &mut W,
+    username: &str,
+    password: &str,
+) -> Result<(), Error> {
     let generator = r.read_u16().ctx()?;
     let key_len = r.read_u16().ctx()? as usize;
     if key_len == 0 || key_len > MAX_DH_KEY_LEN {
-        return Err(Error::Protocol(format!("bad Diffie-Hellman key length {key_len}")));
+        return Err(Error::Protocol(format!(
+            "bad Diffie-Hellman key length {key_len}"
+        )));
     }
     let prime = BigUint::from_bytes_be(&r.read_vec(key_len).ctx()?);
     let server_public = BigUint::from_bytes_be(&r.read_vec(key_len).ctx()?);
@@ -229,7 +275,11 @@ mod tests {
     use super::*;
 
     fn cfg(user: Option<&str>, pass: Option<&str>) -> Config {
-        Config { username: user.map(Into::into), password: pass.map(Into::into), ..Default::default() }
+        Config {
+            username: user.map(Into::into),
+            password: pass.map(Into::into),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -243,27 +293,42 @@ mod tests {
 
     #[test]
     fn vnc_key_truncates_and_reverses() {
-        assert_eq!(vnc_des_key("\x01\x7flongerthan8"), [0x80, 0xfe, 0x36, 0xf6, 0x76, 0xe6, 0xa6, 0x4e]);
+        assert_eq!(
+            vnc_des_key("\x01\x7flongerthan8"),
+            [0x80, 0xfe, 0x36, 0xf6, 0x76, 0xe6, 0xa6, 0x4e]
+        );
         assert_eq!(vnc_des_key(""), [0; 8]);
     }
 
     #[test]
     fn selection_rules() {
         let wayvnc = [129, 5, 30, 2];
-        assert_eq!(choose_security(&wayvnc, &cfg(Some("u"), Some("p"))).unwrap(), 30);
+        assert_eq!(
+            choose_security(&wayvnc, &cfg(Some("u"), Some("p"))).unwrap(),
+            30
+        );
         assert_eq!(choose_security(&wayvnc, &cfg(None, Some("p"))).unwrap(), 2);
         assert!(matches!(
             choose_security(&wayvnc, &cfg(None, None)),
-            Err(Error::CredentialsRequired(CredentialKind::UsernameAndPassword))
+            Err(Error::CredentialsRequired(
+                CredentialKind::UsernameAndPassword
+            ))
         ));
         assert!(matches!(
             choose_security(&[30], &cfg(Some("u"), None)),
-            Err(Error::CredentialsRequired(CredentialKind::UsernameAndPassword))
+            Err(Error::CredentialsRequired(
+                CredentialKind::UsernameAndPassword
+            ))
         ));
-        assert!(matches!(choose_security(&[2], &cfg(Some("u"), None)), Err(Error::CredentialsRequired(CredentialKind::Password))));
+        assert!(matches!(
+            choose_security(&[2], &cfg(Some("u"), None)),
+            Err(Error::CredentialsRequired(CredentialKind::Password))
+        ));
         assert_eq!(choose_security(&[30, 2, 1], &cfg(None, None)).unwrap(), 1);
         assert_eq!(choose_security(&[2, 1], &cfg(None, Some("p"))).unwrap(), 2);
-        assert!(matches!(choose_security(&[5, 129], &cfg(None, None)), Err(Error::UnsupportedSecurity(t)) if t == vec![5, 129]));
+        assert!(
+            matches!(choose_security(&[5, 129], &cfg(None, None)), Err(Error::UnsupportedSecurity(t)) if t == vec![5, 129])
+        );
     }
 
     #[test]
