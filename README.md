@@ -45,7 +45,9 @@ install -Dm644 share/omavnc.desktop ~/.local/share/applications/omavnc.desktop
 install -Dm644 share/omavnc.svg ~/.local/share/icons/hicolor/scalable/apps/omavnc.svg
 ```
 
-`omavnc --demo` opens a viewer on a built-in animated desktop, no server needed.
+`omavnc host:1` or `omavnc host::5901` connects straight away, as TigerVNC's viewer does, using a saved connection's remembered password when the host and port match one. `omavnc --demo` opens a viewer on a built-in animated desktop, no server needed.
+
+The clipboard syncs both ways. The classic VNC clipboard carries Latin-1 only, so characters outside it (arrows, emoji, CJK) arrive as `?`.
 
 ## Layout
 

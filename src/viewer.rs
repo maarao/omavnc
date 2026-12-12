@@ -182,6 +182,13 @@ pub struct Viewer {
     last_sent: Option<(u16, u16)>,
     pointer: Option<Point<gpui::Pixels>>,
     last_clipboard: Option<String>,
+    /// Remote clipboard text written locally before any key press or click
+    /// in this viewer. Wayland only lets a client take the clipboard with
+    /// the serial of a recent press, and GPUI silently skips the write
+    /// without one, so it's written again on the next press.
+    unconfirmed_clipboard: Option<String>,
+    pressed_since_connect: bool,
+    clipboard_task: Option<Task<()>>,
 
     prompt: Prompt,
     _subscriptions: Vec<Subscription>,
@@ -209,7 +216,7 @@ impl Viewer {
         let mut subscriptions = vec![
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.sync_clipboard_to_remote(cx);
+                    this.sync_clipboard_soon(cx);
                 } else {
                     this.release_input();
                 }
@@ -265,6 +272,9 @@ impl Viewer {
             last_sent: None,
             pointer: None,
             last_clipboard: None,
+            unconfirmed_clipboard: None,
+            pressed_since_connect: false,
+            clipboard_task: None,
             prompt,
             _subscriptions: subscriptions,
         };
@@ -322,6 +332,8 @@ impl Viewer {
                 self.fb_size = (width, height);
                 self.frame_dirty = true;
                 window.focus(&self.focus, cx);
+                self.pressed_since_connect = false;
+                self.sync_clipboard_soon(cx);
                 if self.resize_remote {
                     self.schedule_resize(window, cx);
                 }
@@ -334,6 +346,9 @@ impl Viewer {
             Event::CursorChanged(c) => self.set_cursor(c, window),
             Event::Clipboard(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                if !self.pressed_since_connect {
+                    self.unconfirmed_clipboard = Some(text.clone());
+                }
                 self.last_clipboard = Some(text);
             }
             Event::Bell => {}
@@ -633,6 +648,7 @@ impl Viewer {
             cx.notify();
             return true;
         }
+        self.before_remote_press(cx);
         if let Some(sym) = self.keys.down(&k.key, k.key_char.as_deref()) {
             self.send_key(sym, true);
         }
@@ -737,6 +753,7 @@ impl Viewer {
             self.toolbar = Toolbar::Hidden;
         }
         window.focus(&self.focus, cx);
+        self.before_remote_press(cx);
         self.buttons |= bit;
         self.send_pointer(e.position);
         cx.notify();
@@ -865,6 +882,33 @@ impl Viewer {
                 }
             })
             .ok();
+        }));
+    }
+
+    /// Runs before a key press or click goes to the remote: the remote
+    /// gets the current local clipboard first, so a paste there (Ctrl+V, a
+    /// menu, a middle click) uses it. GPUI caches the read per selection,
+    /// so this only reads a pipe when the clipboard has actually changed.
+    fn before_remote_press(&mut self, cx: &mut Context<Self>) {
+        self.pressed_since_connect = true;
+        if let Some(text) = self.unconfirmed_clipboard.take() {
+            // Reading now would still see the old selection (the compositor
+            // hasn't confirmed ours yet) and send it back over the remote's.
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return;
+        }
+        self.sync_clipboard_to_remote(cx);
+    }
+
+    /// Syncs the local clipboard after the compositor has had a moment to
+    /// tell us what's on it.
+    fn sync_clipboard_soon(&mut self, cx: &mut Context<Self>) {
+        self.clipboard_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            this.update(cx, |this, cx| this.sync_clipboard_to_remote(cx))
+                .ok();
         }));
     }
 

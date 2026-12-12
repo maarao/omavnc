@@ -27,9 +27,14 @@ use crate::{
 };
 
 const USAGE: &str = "\
-Usage: omavnc [--demo[=password|userpass]]
+Usage: omavnc [HOST[:DISPLAY|::PORT]]
+       omavnc --demo[=password|userpass]
 
   (no options)          Open the connection launcher.
+  HOST[:DISPLAY|::PORT] Connect straight away, as TigerVNC's viewer does
+                        (HOST:1 is port 5901, HOST::5999 is port 5999). A saved
+                        connection to the same host and port is used, with its
+                        remembered password.
   --demo                Open a viewer on a built-in demo desktop, no server needed.
   --demo=password       The same, but the demo asks for a password (it's \"demo\").
   --demo=userpass       The same, asking for a username and password.
@@ -40,6 +45,7 @@ fn main() {
         .init();
 
     let mut demo = None;
+    let mut address = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--demo" => demo = Some(DemoAuth::None),
@@ -48,6 +54,13 @@ fn main() {
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return;
+            }
+            other if !other.starts_with('-') && address.is_none() => {
+                let Some(parsed) = store::parse_vnc_address(other) else {
+                    eprint!("omavnc: can't read the address {other}\n\n{USAGE}");
+                    std::process::exit(2);
+                };
+                address = Some(parsed);
             }
             other => {
                 eprint!("omavnc: unknown option {other}\n\n{USAGE}");
@@ -93,7 +106,20 @@ fn main() {
                     c.id = "demo".into();
                     shell::open(Some(c), cx);
                 }
-                None => shell::open(None, cx),
+                None => {
+                    let start = address.map(|(host, port)| {
+                        let saved = AppState::get(cx)
+                            .connections
+                            .read(cx)
+                            .list()
+                            .iter()
+                            .find(|c| c.host.eq_ignore_ascii_case(&host) && c.port == port);
+                        saved
+                            .cloned()
+                            .unwrap_or_else(|| Connection::new(host.clone(), host, port))
+                    });
+                    shell::open(start, cx)
+                }
             }
             cx.activate(true);
         });
