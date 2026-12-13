@@ -2,7 +2,7 @@
 
 A VNC viewer for Linux that remembers your logins, never loses the pointer, and follows your Omarchy theme. Built in Rust with [GPUI](https://gpui.rs).
 
-![Saved connections in the launcher](docs/launcher.png)
+![Omavnc launcher showing three sample connections over a blurred amber wallpaper](docs/launcher.png)
 
 - **Saved connections.** Host, port and username live in `~/.config/omavnc/connections.toml`; passwords go in your keyring (Secret Service), never in the file.
 - **Clipboard sharing.** Enable two-way text sync per connection. Omavnc negotiates UTF-8 with servers that support Extended Clipboard.
@@ -30,7 +30,7 @@ Omavnc watches `~/.config/foot/foot.ini` and the standard Omarchy theme include.
 | F1 | Show shortcuts |
 | Ctrl+Q | Quit |
 
-![The viewer with its toolbar open](docs/viewer.png)
+![Omavnc viewer with the toolbar open and translucent margins around the opaque demo desktop](docs/viewer.png)
 
 | Viewer | |
 |---|---|
