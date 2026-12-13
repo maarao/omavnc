@@ -9,9 +9,13 @@ A VNC viewer for Linux that remembers your logins, never loses the pointer, and 
 - **Automatic reconnect.** If an established session loses its network connection, Omavnc retries up to eight times. Press Enter to retry immediately or Esc to return to the launcher.
 - **Connection stats.** Press F8, then I to toggle the overlay. It shows TCP round-trip time, screen updates drawn per second, incoming bandwidth and the most recent rectangle encoding. A still desktop can show zero FPS.
 - **A pointer that stays put.** The remote cursor is drawn locally at your pointer, with no lag, and the system pointer comes back whenever there's no remote one to draw.
-- **Fits your desktop.** Colors follow the Omarchy theme live, light or dark; corners follow Hyprland's rounding.
+- **Fits your desktop.** Colors follow the Omarchy theme live, and corners follow Hyprland's rounding. The launcher and viewer margins follow Foot's background opacity and blur. The remote desktop stays opaque.
 - **Fast on real networks.** Tight (with JPEG) and ZRLE encodings, CopyRect, and resizing the remote desktop to the window.
 - Logs in with Apple Diffie-Hellman (username and password, as wayvnc offers it), classic VNC passwords, or no auth.
+
+### Background transparency
+
+Omavnc watches `~/.config/foot/foot.ini` and the standard Omarchy theme include. It uses `alpha` and `blur` from Foot's startup color section, normally `[colors-dark]`. Setting `alpha=0.85` gives the background 85% opacity. With `blur=yes`, Omavnc asks the compositor to blur the area behind it. If no alpha is configured, the window remains opaque.
 
 ## Shortcuts
 

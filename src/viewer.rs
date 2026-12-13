@@ -1671,7 +1671,7 @@ impl Render for Viewer {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(look.c(p.background))
+            .bg(look.surface(p.background))
             .text_color(look.c(p.foreground))
             .font_family(look.font.clone())
             .text_size(look.text())

@@ -584,7 +584,7 @@ impl Launcher {
             .h_full()
             .flex()
             .flex_col()
-            .bg(look.c(p.dark_background))
+            .bg(look.surface(p.dark_background))
             .border_r_1()
             .border_color(look.c(p.selection))
             .child(
@@ -1063,7 +1063,7 @@ impl Launcher {
             .gap(px(20.0))
             .border_t_1()
             .border_color(look.c(p.selection))
-            .bg(look.c(p.dark_background))
+            .bg(look.surface(p.dark_background))
             .text_size(look.text_scaled(0.92))
             .children(
                 hints
@@ -1118,7 +1118,6 @@ impl Render for Launcher {
             .size_full()
             .flex()
             .flex_col()
-            .bg(look.c(p.background))
             .text_color(look.c(p.foreground))
             .font_family(look.font.clone())
             .text_size(look.text())
@@ -1132,6 +1131,7 @@ impl Render for Launcher {
                     .child(
                         div()
                             .id("main")
+                            .bg(look.surface(p.background))
                             .flex_1()
                             .min_w_0()
                             .h_full()

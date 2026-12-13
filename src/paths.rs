@@ -12,6 +12,7 @@ pub struct Paths {
     pub omarchy_current: PathBuf,
     /// `$XDG_CONFIG_HOME/omarchy/shell.toml`, for the UI text size.
     pub omarchy_shell: PathBuf,
+    pub foot_config: PathBuf,
 }
 
 impl Paths {
@@ -29,6 +30,7 @@ impl Paths {
         let state = xdg("XDG_STATE_HOME", ".local/state");
         Self {
             config_dir: config.join("omavnc"),
+            foot_config: config.join("foot/foot.ini"),
             tigervnc_history: state.join("tigervnc/tigervnc.history"),
             omarchy_current: state.join("omarchy/current"),
             omarchy_shell: config.join("omarchy/shell.toml"),

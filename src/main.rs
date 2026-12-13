@@ -1,6 +1,7 @@
 //! omavnc: a VNC viewer for Omarchy.
 
 mod app;
+mod foot;
 mod geometry;
 mod keymap;
 mod launcher;

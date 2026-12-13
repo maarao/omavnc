@@ -16,6 +16,7 @@ use gpui_component::{Theme, ThemeMode};
 use notify::Watcher;
 
 use crate::{
+    foot::Background,
     palette::{self, Palette, Rgb},
     paths::Paths,
 };
@@ -24,6 +25,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Look {
     pub palette: Palette,
+    pub background: Background,
     /// Hyprland's window rounding, in px. 0 means square.
     pub rounding: f32,
     pub text_size: f32,
@@ -55,6 +57,10 @@ impl Look {
     /// `text_size` scaled, rounded to whole pixels.
     pub fn text_scaled(&self, factor: f32) -> Pixels {
         px((self.text_size * factor).round())
+    }
+
+    pub fn surface(&self, rgb: Rgb) -> Hsla {
+        with_alpha(self.c(rgb), self.background.alpha)
     }
 
     pub fn c(&self, rgb: Rgb) -> Hsla {
@@ -110,6 +116,7 @@ fn read_text_size(paths: &Paths) -> f32 {
 pub fn init(paths: &Paths, cx: &mut App) {
     let look = Look {
         palette: Palette::load(&paths.theme_colors()),
+        background: Background::load(paths),
         rounding: query_rounding().unwrap_or(0.0),
         text_size: read_text_size(paths),
         font: desktop_font().unwrap_or_else(|| "monospace".into()).into(),
@@ -129,19 +136,22 @@ pub fn init(paths: &Paths, cx: &mut App) {
                     Signal::Files => {
                         look.palette = Palette::load(&paths.theme_colors());
                         look.text_size = read_text_size(&paths);
+                        look.background = Background::load(&paths);
                     }
                     Signal::Rounding(r) => look.rounding = r,
                 }
                 let old = Look::get(cx);
                 if old.palette != look.palette
+                    || old.background != look.background
                     || old.rounding != look.rounding
                     || old.text_size != look.text_size
                 {
                     log::info!(
-                        "theme changed: light={} rounding={} text={}",
+                        "theme changed: light={} rounding={} text={} background={:?}",
                         look.palette.light,
                         look.rounding,
-                        look.text_size
+                        look.text_size,
+                        look.background
                     );
                     apply(look, cx);
                 }
@@ -315,8 +325,10 @@ fn watch_targets(paths: &Paths) -> Vec<PathBuf> {
     }
     targets.push(current.clone());
     targets.push(current.join("theme"));
-    if let Some(shell_dir) = paths.omarchy_shell.parent() {
-        targets.push(nearest_existing(shell_dir));
+    for config in [&paths.omarchy_shell, &paths.foot_config] {
+        if let Some(dir) = config.parent() {
+            targets.push(nearest_existing(dir));
+        }
     }
     let mut out: Vec<PathBuf> = Vec::new();
     for t in targets {

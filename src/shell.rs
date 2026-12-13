@@ -16,6 +16,7 @@ use crate::{
     launcher::{Launcher, LauncherEvent},
     secrets::Login,
     store::Connection,
+    theme::Look,
     viewer::{self, Viewer, ViewerEvent},
 };
 
@@ -26,6 +27,7 @@ pub fn open(start: Option<Connection>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
     let options = WindowOptions {
         app_id: Some("omavnc".into()),
+        window_background: Look::get(cx).background.appearance(),
         titlebar: Some(TitlebarOptions {
             title: Some(TITLE.into()),
             ..Default::default()
@@ -36,7 +38,9 @@ pub fn open(start: Option<Connection>, cx: &mut App) {
     };
     let opening = cx.open_window(options, move |window, cx| {
         let shell = cx.new(|cx| Shell::new(start, window, cx));
-        cx.new(|cx| Root::new(shell, window, cx))
+        // Each panel paints its own background once. A filled root would
+        // obscure the desktop or compound the alpha of overlapping layers.
+        cx.new(|cx| Root::new(shell, window, cx).bg(gpui::transparent_black()))
     });
     // Dropping a pending open cancels it, so wait on it in the background.
     cx.foreground_executor()
@@ -126,7 +130,8 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_background_appearance(Look::get(cx).background.appearance());
         div().size_full().child(match &self.viewer {
             Some((viewer, _)) => viewer.clone().into_any_element(),
             None => self.launcher.clone().into_any_element(),
